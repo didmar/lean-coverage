@@ -52,6 +52,7 @@ require «lean-coverage» from git
 Then run:
 
 ```bash
+lake update
 lake exe lean-coverage
 ```
 
@@ -112,6 +113,103 @@ lean-coverage: 16/18 declarations proven (88.9%) | 2 sorry, 0 trusted, 0 axiomat
 Exit codes:
 - `0` — coverage meets or exceeds threshold
 - `1` — coverage below threshold
+
+## Coverage badges
+
+You can add dynamic shields.io badges to your README that update automatically on each push.
+
+### Setup
+
+1. **Create a public [GitHub Gist](https://gist.github.com)** with a dummy file (any content). Note the gist ID from the URL.
+
+2. **Create a [classic Personal Access Token](https://github.com/settings/tokens)**: click "Generate new token (classic)", give it a name (e.g. `coverage-badge`), check only the **`gist`** scope, and generate it. Copy the token — it won't be shown again.
+
+3. **Add the token as a repo secret**: go to your repo's Settings > Secrets and variables > Actions > New repository secret, name it `GIST_SECRET`.
+
+4. **Add this workflow** to `.github/workflows/coverage-badge.yml`:
+
+```yaml
+name: Coverage Badge
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  update-badge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lean and build
+        uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+          build: true
+
+      - name: Run lean-coverage
+        run: |
+          OUTPUT=$(lake exe lean-coverage --format json --include defs)
+          PROOF=$(echo "$OUTPUT" | jq -r '.summary.coverage')
+          DEF=$(echo "$OUTPUT" | jq -r '.summary.defCoverage')
+          echo "PROOF_COV=$PROOF" >> "$GITHUB_ENV"
+          echo "DEF_COV=$DEF" >> "$GITHUB_ENV"
+          PROOF_NUM=$(echo "$PROOF" | tr -d '%')
+          DEF_NUM=$(echo "$DEF" | tr -d '%')
+          echo "PROOF_COV_NUM=$PROOF_NUM" >> "$GITHUB_ENV"
+          echo "DEF_COV_NUM=$DEF_NUM" >> "$GITHUB_ENV"
+
+      - name: Compute badge colors
+        run: |
+          for METRIC in PROOF DEF; do
+            if [ "$METRIC" = "PROOF" ]; then
+              VAL=${{ env.PROOF_COV_NUM }}
+            else
+              VAL=${{ env.DEF_COV_NUM }}
+            fi
+            if [ "$(echo "$VAL >= 80" | bc -l)" -eq 1 ]; then
+              COLOR=brightgreen
+            elif [ "$(echo "$VAL >= 60" | bc -l)" -eq 1 ]; then
+              COLOR=yellow
+            elif [ "$(echo "$VAL >= 40" | bc -l)" -eq 1 ]; then
+              COLOR=orange
+            else
+              COLOR=red
+            fi
+            echo "${METRIC}_COLOR=$COLOR" >> "$GITHUB_ENV"
+          done
+
+      - name: Update proof coverage badge
+        uses: schneegans/dynamic-badges-action@v1.7.0
+        with:
+          auth: ${{ secrets.GIST_SECRET }}
+          gistID: <YOUR_GIST_ID>
+          filename: lean-coverage-proof.json
+          label: proof coverage
+          message: ${{ env.PROOF_COV }}
+          color: ${{ env.PROOF_COLOR }}
+
+      - name: Update def coverage badge
+        uses: schneegans/dynamic-badges-action@v1.7.0
+        with:
+          auth: ${{ secrets.GIST_SECRET }}
+          gistID: <YOUR_GIST_ID>
+          filename: lean-coverage-def.json
+          label: def coverage
+          message: ${{ env.DEF_COV }}
+          color: ${{ env.DEF_COLOR }}
+```
+
+Replace `<YOUR_GIST_ID>` with the hex ID from your gist URL. Remove `--include defs` if you only want the proof coverage badge.
+
+5. **Add badges to your README**:
+
+```markdown
+![Proof Coverage](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/<USER>/<GIST_ID>/raw/lean-coverage-proof.json)
+![Def Coverage](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/<USER>/<GIST_ID>/raw/lean-coverage-def.json)
+```
+
+Badges update within ~5 minutes of a push to `main` (shields.io caching).
 
 ## CLI flags
 
