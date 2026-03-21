@@ -16,6 +16,9 @@ jobs:
           auto-config: false
           build: true
 
+      - name: Build test library
+        run: lake build LeanCoverageTest
+
       - name: Run lean-coverage
         run: |
           OUTPUT=$(lake exe lean-coverage --format json --include defs)
