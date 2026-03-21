@@ -10,13 +10,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Lean
-        uses: leanprover/lean4-action@v1
+      - name: Install Lean and build
+        uses: leanprover/lean-action@v1
         with:
           auto-config: false
-
-      - name: Build
-        run: lake build
+          build: true
 
       - name: Run lean-coverage
         run: |
