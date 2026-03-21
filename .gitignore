@@ -1,0 +1,6 @@
+/.lake/
+/build/
+
+# AI coding related
+specs.md
+CLAUDE.md

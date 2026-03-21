@@ -1,0 +1,141 @@
+import Lean.Data.Json
+import LeanCoverage.Types
+
+namespace LeanCoverage.Report
+
+open LeanCoverage
+
+/-- Compute summary statistics from analysis results. -/
+def computeSummary (result : AnalysisResult) : Summary :=
+  result.modules.foldl
+    (init := { totalDeclarations := 0, proven := 0, sorryCount := 0, trusted := 0, axiomatic := 0 })
+    fun acc mod =>
+      mod.declarations.foldl (init := acc) fun acc decl =>
+        match decl.status with
+        | .proven    => { acc with totalDeclarations := acc.totalDeclarations + 1, proven := acc.proven + 1 }
+        | .hasSorry  => { acc with totalDeclarations := acc.totalDeclarations + 1, sorryCount := acc.sorryCount + 1 }
+        | .trusted   => { acc with totalDeclarations := acc.totalDeclarations + 1, trusted := acc.trusted + 1 }
+        | .axiomatic => { acc with totalDeclarations := acc.totalDeclarations + 1, axiomatic := acc.axiomatic + 1 }
+
+private def padRight (s : String) (width : Nat) : String :=
+  s ++ String.mk (List.replicate (width - s.length) ' ')
+
+private def padLeft (s : String) (width : Nat) : String :=
+  String.mk (List.replicate (width - s.length) ' ') ++ s
+
+/-- Format a Float coverage ratio as a percentage string like "92.3%". -/
+def formatPercent (f : Float) : String :=
+  let pct10 := (f * 1000.0 + 0.5).toUInt64.toNat
+  let whole := pct10 / 10
+  let frac := pct10 % 10
+  s!"{whole}.{frac}%"
+
+/-- Print terminal table output. -/
+private def printTerminal (result : AnalysisResult) (summary : Summary) : IO Unit := do
+  IO.println s!"lean-coverage report: {result.projectName}\n"
+  let hdr := padRight "Module" 40 ++ padLeft "Total" 8 ++ padLeft "Proven" 8 ++
+             padLeft "Sorry" 8 ++ padLeft "Proof Cov" 10 ++ padLeft "Def Cov" 10
+  IO.println hdr
+  IO.println (String.mk (List.replicate hdr.length '─'))
+  for mod in result.modules do
+    let total := mod.declarations.size
+    let proven := mod.declarations.filter (·.status == .proven) |>.size
+    let sryN := mod.declarations.filter (·.status == .hasSorry) |>.size
+    let cov := if total == 0 then 1.0 else Float.ofNat proven / Float.ofNat total
+    let defCov := if mod.defTotal == 0 then 1.0
+                  else Float.ofNat mod.defCovered / Float.ofNat mod.defTotal
+    let row := padRight mod.moduleName.toString 40 ++
+               padLeft (toString total) 8 ++
+               padLeft (toString proven) 8 ++
+               padLeft (toString sryN) 8 ++
+               padLeft (formatPercent cov) 10 ++
+               padLeft (formatPercent defCov) 10
+    IO.println row
+  IO.println (String.mk (List.replicate hdr.length '─'))
+  let totalRow := padRight "TOTAL" 40 ++
+                  padLeft (toString summary.totalDeclarations) 8 ++
+                  padLeft (toString summary.proven) 8 ++
+                  padLeft (toString summary.sorryCount) 8 ++
+                  padLeft (formatPercent summary.coverage) 10 ++
+                  padLeft (formatPercent result.defCoverage) 10
+  IO.println totalRow
+  -- List sorry declarations
+  let sorryDecls := result.modules.foldl (init := #[]) fun acc mod =>
+    mod.declarations.foldl (init := acc) fun acc decl =>
+      if decl.status == .hasSorry then acc.push decl else acc
+  if !sorryDecls.isEmpty then
+    IO.println s!"\nDeclarations using sorry ({sorryDecls.size}):"
+    for decl in sorryDecls do
+      IO.println s!"  - {decl.name} ({decl.kind})"
+  -- List user axioms
+  let axiomDecls := result.modules.foldl (init := #[]) fun acc mod =>
+    mod.declarations.foldl (init := acc) fun acc decl =>
+      if decl.kind == .ax then acc.push decl else acc
+  if !axiomDecls.isEmpty then
+    IO.println s!"\nUser axioms ({axiomDecls.size}):"
+    for decl in axiomDecls do
+      IO.println s!"  - {decl.name}"
+  -- Definition coverage
+  IO.println s!"\nDefinition coverage: {result.defCovCovered}/{result.defCovTotal} definitions referenced by theorems ({formatPercent result.defCoverage})"
+  if !result.uncoveredDefs.isEmpty then
+    IO.println s!"\nUncovered definitions ({result.uncoveredDefs.size}):"
+    for d in result.uncoveredDefs do
+      IO.println s!"  - {d.name} ({d.moduleName})"
+
+/-- Build JSON output. -/
+private def buildJson (result : AnalysisResult) (summary : Summary) : Lean.Json :=
+  let natJson (n : Nat) : Lean.Json := Lean.Json.num ⟨Int.ofNat n, 0⟩
+  let strJson := Lean.Json.str
+  let declToJson (d : DeclInfo) : Lean.Json := Lean.Json.mkObj [
+    ("name", strJson d.name.toString),
+    ("kind", strJson (toString d.kind)),
+    ("status", strJson (toString d.status)),
+    ("axioms", Lean.Json.arr (d.axioms.map fun a => strJson a.toString))
+  ]
+  let modToJson (m : ModuleResult) : Lean.Json := Lean.Json.mkObj [
+    ("moduleName", strJson m.moduleName.toString),
+    ("declarations", Lean.Json.arr (m.declarations.map declToJson))
+  ]
+  let sorryNames := result.modules.foldl (init := #[]) fun acc mod =>
+    mod.declarations.foldl (init := acc) fun acc decl =>
+      if decl.status == .hasSorry then acc.push (strJson decl.name.toString) else acc
+  let axiomNames := result.modules.foldl (init := #[]) fun acc mod =>
+    mod.declarations.foldl (init := acc) fun acc decl =>
+      if decl.kind == .ax then acc.push (strJson decl.name.toString) else acc
+  let uncoveredDefJson := result.uncoveredDefs.map fun d => Lean.Json.mkObj [
+    ("name", strJson d.name.toString),
+    ("moduleName", strJson d.moduleName.toString)
+  ]
+  Lean.Json.mkObj [
+    ("projectName", strJson result.projectName),
+    ("leanVersion", strJson result.leanVersion),
+    ("summary", Lean.Json.mkObj [
+      ("totalDeclarations", natJson summary.totalDeclarations),
+      ("proven", natJson summary.proven),
+      ("sorry", natJson summary.sorryCount),
+      ("trusted", natJson summary.trusted),
+      ("axiomatic", natJson summary.axiomatic),
+      ("coverage", strJson (formatPercent summary.coverage)),
+      ("defCovTotal", natJson result.defCovTotal),
+      ("defCovCovered", natJson result.defCovCovered),
+      ("defCoverage", strJson (formatPercent result.defCoverage))
+    ]),
+    ("modules", Lean.Json.arr (result.modules.map modToJson)),
+    ("sorryDeclarations", Lean.Json.arr sorryNames),
+    ("userAxioms", Lean.Json.arr axiomNames),
+    ("uncoveredDefinitions", Lean.Json.arr uncoveredDefJson)
+  ]
+
+/-- Print oneline output. -/
+private def printOneline (summary : Summary) (result : AnalysisResult) : IO Unit := do
+  let total := summary.proven + summary.sorryCount + summary.trusted + summary.axiomatic
+  IO.println s!"lean-coverage: {summary.proven}/{total} declarations proven ({formatPercent summary.coverage}) | {summary.sorryCount} sorry, {summary.trusted} trusted, {summary.axiomatic} axiomatic | {result.defCovCovered}/{result.defCovTotal} defs covered ({formatPercent result.defCoverage})"
+
+/-- Print report in the configured format. -/
+def printReport (config : Config) (result : AnalysisResult) (summary : Summary) : IO Unit := do
+  match config.format with
+  | .terminal => printTerminal result summary
+  | .json     => IO.println (buildJson result summary).pretty
+  | .oneline  => printOneline summary result
+
+end LeanCoverage.Report

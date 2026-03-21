@@ -1,0 +1,127 @@
+namespace LeanCoverage
+
+inductive OutputFormat where
+  | terminal
+  | json
+  | oneline
+  deriving BEq, Repr
+
+inductive DeclKind where
+  | thm
+  | ax
+  | defn
+  | opaq
+  | inst
+  | struct
+  | cls
+  | ind
+  | ctor
+  | recr
+  | quot
+  deriving BEq, Repr
+
+namespace DeclKind
+
+def label : DeclKind → String
+  | .thm    => "theorem"
+  | .ax     => "axiom"
+  | .defn   => "definition"
+  | .opaq   => "opaque"
+  | .inst   => "instance"
+  | .struct => "structure"
+  | .cls    => "class"
+  | .ind    => "inductive"
+  | .ctor   => "constructor"
+  | .recr   => "recursor"
+  | .quot   => "quotient"
+
+instance : ToString DeclKind := ⟨DeclKind.label⟩
+
+end DeclKind
+
+inductive VerificationStatus where
+  | proven
+  | hasSorry
+  | trusted
+  | axiomatic
+  deriving BEq, Repr
+
+namespace VerificationStatus
+
+def label : VerificationStatus → String
+  | .proven    => "proven"
+  | .hasSorry  => "sorry"
+  | .trusted   => "trusted"
+  | .axiomatic => "axiomatic"
+
+instance : ToString VerificationStatus := ⟨VerificationStatus.label⟩
+
+end VerificationStatus
+
+structure DeclInfo where
+  name       : Lean.Name
+  moduleName : Lean.Name
+  kind       : DeclKind
+  status     : VerificationStatus
+  axioms     : Array Lean.Name
+  deriving Repr
+
+structure ModuleResult where
+  moduleName   : Lean.Name
+  declarations : Array DeclInfo
+  defTotal     : Nat := 0
+  defCovered   : Nat := 0
+  deriving Repr
+
+structure DefCoverageInfo where
+  name       : Lean.Name
+  moduleName : Lean.Name
+  deriving Repr
+
+structure AnalysisResult where
+  projectName    : String
+  leanVersion    : String
+  modules        : Array ModuleResult
+  defCovTotal    : Nat := 0
+  defCovCovered  : Nat := 0
+  uncoveredDefs  : Array DefCoverageInfo := #[]
+  deriving Repr
+
+namespace AnalysisResult
+
+def defCoverage (r : AnalysisResult) : Float :=
+  if r.defCovTotal == 0 then 1.0
+  else Float.ofNat r.defCovCovered / Float.ofNat r.defCovTotal
+
+end AnalysisResult
+
+structure Summary where
+  totalDeclarations : Nat
+  proven            : Nat
+  sorryCount        : Nat
+  trusted           : Nat
+  axiomatic         : Nat
+  deriving Repr
+
+namespace Summary
+
+def coverage (s : Summary) : Float :=
+  let total := s.proven + s.sorryCount + s.trusted + s.axiomatic
+  if total == 0 then 1.0
+  else Float.ofNat s.proven / Float.ofNat total
+
+end Summary
+
+structure Config where
+  format           : OutputFormat := .terminal
+  minCoverage      : Option Float := none
+  includeDefs      : Bool := false
+  includeInstances : Bool := false
+  includeOpaques   : Bool := false
+  strict           : Bool := false
+  modulePatterns   : Array String := #[]
+  excludePatterns  : Array String := #[]
+  projectDir       : System.FilePath := "."
+  deriving Repr
+
+end LeanCoverage

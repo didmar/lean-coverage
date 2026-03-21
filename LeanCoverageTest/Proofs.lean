@@ -1,0 +1,135 @@
+import LeanCoverage.Analysis
+import LeanCoverage.Filter
+import LeanCoverage.Report
+
+namespace LeanCoverageTest.Proofs
+
+open LeanCoverage LeanCoverage.Analysis LeanCoverage.Filter LeanCoverage.Report
+open Lean
+
+/-! ## Analysis.isStandardAxiom -/
+
+theorem isStandardAxiom_propext : isStandardAxiom ``propext = true := by decide
+
+theorem isStandardAxiom_choice : isStandardAxiom ``Classical.choice = true := by decide
+
+theorem isStandardAxiom_quotSound : isStandardAxiom ``Quot.sound = true := by decide
+
+theorem isStandardAxiom_sorryAx_false : isStandardAxiom ``sorryAx = false := by decide
+
+/-! ## Analysis.determineStatus -/
+
+theorem determineStatus_hasSorry (config : Config) (axiomList : Array Name)
+    (h : axiomList.any (· == ``sorryAx) = true) :
+    determineStatus config axiomList = .hasSorry := by
+  simp [determineStatus, h]
+
+theorem determineStatus_empty (config : Config) :
+    determineStatus config #[] = .proven := by
+  simp [determineStatus]
+
+theorem determineStatus_allStandard (config : Config) (axiomList : Array Name)
+    (hNoSorry : axiomList.any (· == ``sorryAx) = false)
+    (hAllStd : (axiomList.filter (!isStandardAxiom ·)).isEmpty = true) :
+    determineStatus config axiomList = .proven := by
+  simp [determineStatus, hNoSorry, hAllStd]
+
+theorem determineStatus_axiomatic (config : Config) (axiomList : Array Name)
+    (hNoSorry : axiomList.any (· == ``sorryAx) = false)
+    (hNonStd : (axiomList.filter (!isStandardAxiom ·)).isEmpty = false)
+    (hStrict : config.strict = true) :
+    determineStatus config axiomList = .axiomatic := by
+  simp [determineStatus, hNoSorry, hNonStd, hStrict]
+
+/-! ## Analysis.shouldAnalyze -/
+
+theorem shouldAnalyze_thm (config : Config) : shouldAnalyze config .thm = true := by rfl
+theorem shouldAnalyze_ax (config : Config) : shouldAnalyze config .ax = true := by rfl
+theorem shouldAnalyze_defn (config : Config) :
+    shouldAnalyze config .defn = config.includeDefs := by rfl
+theorem shouldAnalyze_inst (config : Config) :
+    shouldAnalyze config .inst = config.includeInstances := by rfl
+theorem shouldAnalyze_opaq (config : Config) :
+    shouldAnalyze config .opaq = config.includeOpaques := by rfl
+theorem shouldAnalyze_struct (config : Config) : shouldAnalyze config .struct = false := by rfl
+theorem shouldAnalyze_cls (config : Config) : shouldAnalyze config .cls = false := by rfl
+theorem shouldAnalyze_ind (config : Config) : shouldAnalyze config .ind = false := by rfl
+theorem shouldAnalyze_ctor (config : Config) : shouldAnalyze config .ctor = false := by rfl
+theorem shouldAnalyze_recr (config : Config) : shouldAnalyze config .recr = false := by rfl
+theorem shouldAnalyze_quot (config : Config) : shouldAnalyze config .quot = false := by rfl
+
+/-! ## Filter.isExcludedName -/
+
+theorem isExcludedName_anonymous : isExcludedName .anonymous = false := by native_decide
+
+theorem isExcludedName_num (parent : Name) (n : Nat) :
+    isExcludedName (.num parent n) = true := by
+  simp [isExcludedName, Name.isInternalDetail]
+
+theorem isExcludedName_underscore (s : String) (h : s.startsWith "_" = true) :
+    isExcludedName (.str .anonymous s) = true := by
+  simp [isExcludedName, Name.isInternalDetail, Name.isInternalOrNum, h]
+
+-- User names no longer wrongly excluded
+theorem isExcludedName_eq_comm :
+    isExcludedName (.str .anonymous "eq_comm") = false := by native_decide
+theorem isExcludedName_match_criteria :
+    isExcludedName (.str .anonymous "match_criteria") = false := by native_decide
+
+-- Auto-generated still excluded
+theorem isExcludedName_eq_1 :
+    isExcludedName (.str .anonymous "eq_1") = true := by native_decide
+theorem isExcludedName_eq_def :
+    isExcludedName (.str .anonymous "eq_def") = true := by native_decide
+theorem isExcludedName_match_1 :
+    isExcludedName (.str .anonymous "match_1") = true := by native_decide
+
+/-! ## Filter.matchesGlob -/
+
+theorem matchesGlob_star (name : String) : matchesGlob "*" name = true := by
+  simp [matchesGlob]
+
+theorem matchesGlob_prefix_concrete :
+    matchesGlob "Foo.*" "Foo.Bar.Baz" = true := by native_decide
+
+theorem matchesGlob_suffix_concrete :
+    matchesGlob "*.Baz" "Foo.Bar.Baz" = true := by native_decide
+
+/-! ## Filter.shouldIncludeModule -/
+
+theorem shouldIncludeModule_default (name : Name) :
+    shouldIncludeModule {} name = true := by
+  simp [shouldIncludeModule]
+
+theorem shouldIncludeModule_excludeAll_concrete :
+    shouldIncludeModule { excludePatterns := #["*"] } (`Foo) = false := by native_decide
+
+/-! ## Report.computeSummary -/
+
+theorem computeSummary_empty (p v : String) :
+    computeSummary { projectName := p, leanVersion := v, modules := #[] } =
+    { totalDeclarations := 0, proven := 0, sorryCount := 0, trusted := 0, axiomatic := 0 } := by
+  rfl
+
+theorem computeSummary_step_invariant (acc : Summary) (status : VerificationStatus)
+    (h : acc.totalDeclarations = acc.proven + acc.sorryCount + acc.trusted + acc.axiomatic) :
+    let acc' := match status with
+      | .proven => { acc with totalDeclarations := acc.totalDeclarations + 1, proven := acc.proven + 1 }
+      | .hasSorry => { acc with totalDeclarations := acc.totalDeclarations + 1, sorryCount := acc.sorryCount + 1 }
+      | .trusted => { acc with totalDeclarations := acc.totalDeclarations + 1, trusted := acc.trusted + 1 }
+      | .axiomatic => { acc with totalDeclarations := acc.totalDeclarations + 1, axiomatic := acc.axiomatic + 1 }
+    acc'.totalDeclarations = acc'.proven + acc'.sorryCount + acc'.trusted + acc'.axiomatic := by
+  cases status <;> simp_all <;> omega
+
+/-! ## DeclKind.label -/
+
+theorem label_nonempty (k : DeclKind) : k.label ≠ "" := by
+  cases k <;> simp [DeclKind.label]
+
+/-! ## AnalysisResult.defCoverage -/
+
+theorem defCoverage_empty (p v : String) :
+    (AnalysisResult.defCoverage { projectName := p, leanVersion := v, modules := #[] }) = 1.0 := by
+  rfl
+
+end LeanCoverageTest.Proofs
