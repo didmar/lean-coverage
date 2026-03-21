@@ -52,7 +52,7 @@ jobs:
         uses: schneegans/dynamic-badges-action@v1.7.0
         with:
           auth: ${{ secrets.GIST_SECRET }}
-          gistID: YOUR_GIST_ID
+          gistID: a5a29f92301105e66b8453a907293216
           filename: lean-coverage-proof.json
           label: proof coverage
           message: ${{ env.PROOF_COV }}
@@ -62,7 +62,7 @@ jobs:
         uses: schneegans/dynamic-badges-action@v1.7.0
         with:
           auth: ${{ secrets.GIST_SECRET }}
-          gistID: YOUR_GIST_ID
+          gistID: a5a29f92301105e66b8453a907293216
           filename: lean-coverage-def.json
           label: def coverage
           message: ${{ env.DEF_COV }}

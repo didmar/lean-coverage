@@ -1,8 +1,7 @@
 # lean-coverage
 
-<!-- Replace YOUR_USERNAME and YOUR_GIST_ID with your actual values -->
-![Proof Coverage](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/YOUR_USERNAME/YOUR_GIST_ID/raw/lean-coverage-proof.json)
-![Def Coverage](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/YOUR_USERNAME/YOUR_GIST_ID/raw/lean-coverage-def.json)
+![Proof Coverage](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/didmar/a5a29f92301105e66b8453a907293216/raw/lean-coverage-proof.json)
+![Def Coverage](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/didmar/a5a29f92301105e66b8453a907293216/raw/lean-coverage-def.json)
 
 Proof coverage and definition coverage analysis for Lean 4 projects.
 
