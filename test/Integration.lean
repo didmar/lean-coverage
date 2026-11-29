@@ -382,6 +382,64 @@ private unsafe def testBareAxiomStatus : IO Bool := do
 
   return ok
 
+/-- Tests for Issue #12: `analyzeProject` must memoize transitive axiom collection across
+    declarations (fast on projects importing `Lean`, and exact even on cyclic inductive types). -/
+private unsafe def testAxiomCachingPerfAndExactness : IO Bool := do
+  IO.println "Running: testAxiomCachingPerfAndExactness (Issue #12)"
+  let mut ok := true
+
+  -- 1. Performance: 100 theorems referencing Lean.Environment & Lean.MetaM.
+  --    Without caching this takes ~12s; with Tarjan SCC memoization the compiled CLI finishes in <2s.
+  let mut benchSrc := "import Lean\nopen Lean\n"
+  for i in [:100] do
+    benchSrc := benchSrc ++ s!"theorem thm_{i} (e : Environment) (m : MetaM Unit) : e = e ∧ m = m := ⟨rfl, rfl⟩\n"
+  let benchDir ← buildFixture "axiom_cache_perf" [(`BenchCache, benchSrc)]
+  let t0 ← IO.monoMsNow
+  let cliOut ← IO.Process.output {
+    cmd := ".lake/build/bin/lean-coverage"
+    args := #["--project", benchDir.toString, "--format", "oneline"]
+  }
+  let elapsedMs := (← IO.monoMsNow) - t0
+  ok := (← assertTrue "compiled CLI succeeds on 100-theorem Lean-importing fixture"
+    (cliOut.exitCode == 0) s!"exitCode={cliOut.exitCode}, stderr={cliOut.stderr}") && ok
+  ok := (← assertTrue s!"compiled CLI analyzes 100 Lean-importing theorems in < 3000ms (took {elapsedMs}ms)"
+    (elapsedMs < 3000) s!"took {elapsedMs}ms") && ok
+
+  -- 2. Exactness on cyclic inductive types with an axiom in a second constructor
+  let projDir ← buildFixture "axiom_cycle" [
+    (`CycleMod,
+      "axiom secretAx : Prop\n" ++
+      "inductive Tree where\n" ++
+      "  | branch (t : Tree)\n" ++
+      "  | leaf (h : secretAx)\n" ++
+      "theorem useBranch (t : Tree) : Tree.branch t = Tree.branch t := rfl\n" ++
+      "theorem useLeaf (h : secretAx) : Tree.leaf h = Tree.leaf h := rfl\n")
+  ]
+  let cycleRes ← analyzeProject { projectDir := projDir, strict := true }
+  let cycleEnv ← loadProjectEnv projDir
+  let cycleDecls := cycleRes.modules.foldl (init := #[]) (· ++ ·.declarations)
+  for d in cycleDecls do
+    let expected := (getAxioms cycleEnv d.name).qsort (fun a b => a.toString < b.toString)
+    let actual := d.axioms.qsort (fun a b => a.toString < b.toString)
+    ok := (← assertTrue s!"cached axioms match getAxioms for {d.name}"
+      (actual == expected) s!"expected={repr expected}, actual={repr actual}") && ok
+
+  -- 3. Exactness against getAxioms on all theorem declarations of lean-coverage
+  let selfRes ← analyzeProject {}
+  let selfEnv ← loadProjectEnv "."
+  let mut mismatch : Option String := none
+  for m in selfRes.modules do
+    for d in m.declarations do
+      if mismatch.isNone then
+        let expected := (getAxioms selfEnv d.name).qsort (fun a b => a.toString < b.toString)
+        let actual := d.axioms.qsort (fun a b => a.toString < b.toString)
+        if actual != expected then
+          mismatch := some s!"{d.name}: expected {repr expected}, got {repr actual}"
+  ok := (← assertTrue "cached axioms match getAxioms on all theorems of lean-coverage"
+    mismatch.isNone (mismatch.getD "")) && ok
+
+  return ok
+
 unsafe def main : IO UInt32 := do
   let mut ok := true
   ok := (← testEnvExtensionsLoaded) && ok
@@ -395,6 +453,7 @@ unsafe def main : IO UInt32 := do
   ok := (← testModuleFilterPreservesDefCoverage) && ok
   ok := (← testProjectNameResolution) && ok
   ok := (← testBareAxiomStatus) && ok
+  ok := (← testAxiomCachingPerfAndExactness) && ok
   if ok then
     IO.println "\nAll integration tests passed."
     return 0

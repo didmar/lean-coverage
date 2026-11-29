@@ -18,6 +18,95 @@ def isTrustCompilerAxiom (name : Name) : Bool :=
 def getAxioms (env : Environment) (name : Name) : Array Name :=
   ((CollectAxioms.collect name).run env |>.run {}).2.axioms
 
+private structure AxiomSccState where
+  index       : Std.HashMap Name Nat := {}
+  lowlink     : Std.HashMap Name Nat := {}
+  onStack     : NameHashSet := {}
+  stack       : Array Name := #[]
+  nextIdx     : Nat := 0
+  localAxioms : Std.HashMap Name NameHashSet := {}
+  cache       : Std.HashMap Name (Array Name) := {}
+
+/-- Tarjan's SCC traversal for memoized transitive axiom collection.
+    Visits each reachable constant at most once in O(V + E) time and handles
+    cycles (e.g. inductive types/constructors and mutual recursion) exactly. -/
+private partial def tarjanVisit (env : Environment) (v : Name) : StateM AxiomSccState Unit := do
+  let st ← get
+  if st.cache.contains v || st.index.contains v then return
+  let vIdx := st.nextIdx
+  set { st with
+    index   := st.index.insert v vIdx
+    lowlink := st.lowlink.insert v vIdx
+    onStack := st.onStack.insert v
+    stack   := st.stack.push v
+    nextIdx := vIdx + 1
+  }
+  let (initAxs, deps) : NameHashSet × Array Name :=
+    match env.checked.get.find? v with
+    | some (.axiomInfo ci)  => (({} : NameHashSet).insert v, ci.type.getUsedConstants)
+    | some (.defnInfo ci)   => ({}, ci.type.getUsedConstants ++ ci.value.getUsedConstants)
+    | some (.thmInfo ci)    => ({}, ci.type.getUsedConstants ++ ci.value.getUsedConstants)
+    | some (.opaqueInfo ci) => ({}, ci.type.getUsedConstants ++ ci.value.getUsedConstants)
+    | some (.quotInfo _)    => ({}, #[])
+    | some (.ctorInfo ci)   => ({}, ci.type.getUsedConstants)
+    | some (.recInfo ci)    => ({}, ci.type.getUsedConstants)
+    | some (.inductInfo ci) => ({}, ci.type.getUsedConstants ++ ci.ctors.toArray)
+    | none                  => ({}, #[])
+  let mut vAxs := initAxs
+  let mut vLow := vIdx
+  for w in deps do
+    let st ← get
+    if let some wAxs := st.cache.get? w then
+      for ax in wAxs do
+        vAxs := vAxs.insert ax
+    else if !st.index.contains w then
+      tarjanVisit env w
+      let st' ← get
+      let wLow := st'.lowlink.getD w vLow
+      if wLow < vLow then vLow := wLow
+      if let some wAxs := st'.cache.get? w then
+        for ax in wAxs do
+          vAxs := vAxs.insert ax
+    else if st.onStack.contains w then
+      let wIdx := st.index.getD w vLow
+      if wIdx < vLow then vLow := wIdx
+  modify fun st => { st with
+    lowlink     := st.lowlink.insert v vLow
+    localAxioms := st.localAxioms.insert v vAxs
+  }
+  if vLow == vIdx then
+    -- Pop the SCC rooted at `v`
+    let mut sccNodes : Array Name := #[]
+    let mut sccAxs : NameHashSet := {}
+    let mut st ← get
+    let mut done := false
+    while !done do
+      match st.stack.back? with
+      | none => done := true
+      | some w =>
+        st := { st with
+          stack   := st.stack.pop
+          onStack := st.onStack.erase w
+        }
+        if let some wLocal := st.localAxioms.get? w then
+          sccAxs := wLocal.fold (init := sccAxs) (·.insert ·)
+          st := { st with localAxioms := st.localAxioms.erase w }
+        sccNodes := sccNodes.push w
+        if w == v then done := true
+    let sccArr := sccAxs.toArray
+    for w in sccNodes do
+      st := { st with cache := st.cache.insert w sccArr }
+    set st
+
+/-- Collect the transitive axiom closure of `name` using a shared Tarjan SCC cache. -/
+private def collectAxiomsCached (env : Environment) (name : Name)
+    (st : AxiomSccState) : Array Name × AxiomSccState :=
+  if let some axs := st.cache.get? name then
+    (axs, st)
+  else
+    let (_, st') := (tarjanVisit env name).run st
+    (st'.cache.getD name #[], st')
+
 /-- Classify a ConstantInfo into a DeclKind. -/
 def classifyDecl (env : Environment) (ci : ConstantInfo) : DeclKind :=
   match ci with
@@ -174,23 +263,25 @@ unsafe def analyzeProject (config : Config) : IO AnalysisResult := do
     let batchModuleSet : Lean.NameHashSet :=
       batchMods.foldl (init := {}) (·.insert ·)
     let moduleNames := env.allImportedModuleNames
-    processedDecls := env.const2ModIdx.fold
-      (fun (acc : Std.HashMap Name (Array DeclInfo)) (name : Name) (modIdx : ModuleIdx) =>
+    let (batchDecls, _) := env.const2ModIdx.fold
+      (fun (st : Std.HashMap Name (Array DeclInfo) × AxiomSccState)
+           (name : Name) (modIdx : ModuleIdx) =>
+        let (acc, axiomCache) := st
         if modIdx.toNat < moduleNames.size then
           let modName := moduleNames[modIdx]!
-          if !batchModuleSet.contains modName then acc
-          else if !(Filter.shouldIncludeModule config modName) then acc
-          else if Filter.isExcludedDecl env name then acc
+          if !batchModuleSet.contains modName then st
+          else if !(Filter.shouldIncludeModule config modName) then st
+          else if Filter.isExcludedDecl env name then st
           else
             match env.find? name with
-            | none => acc
+            | none => st
             | some ci =>
               let kind := classifyDecl env ci
-              if !(shouldAnalyze config kind) then acc
-              else if kind == .ax && (isStandardAxiom name || name == ``sorryAx) then acc
-              else if kind == .defn && (isAutoGeneratedDef env name || env.isProjectionFn name) then acc
+              if !(shouldAnalyze config kind) then st
+              else if kind == .ax && (isStandardAxiom name || name == ``sorryAx) then st
+              else if kind == .defn && (isAutoGeneratedDef env name || env.isProjectionFn name) then st
               else
-                let axiomList := getAxioms env name
+                let (axiomList, axiomCache) := collectAxiomsCached env name axiomCache
                 let rawStatus := determineStatus config axiomList
                 let status := if kind == .ax && rawStatus == .proven then .axiomatic else rawStatus
                 let decl : DeclInfo := {
@@ -201,10 +292,11 @@ unsafe def analyzeProject (config : Config) : IO AnalysisResult := do
                   axioms     := axiomList
                 }
                 let current := acc.getD modName #[]
-                acc.insert modName (current.push decl)
-        else acc
+                (acc.insert modName (current.push decl), axiomCache)
+        else st
       )
-      processedDecls
+      (processedDecls, {})
+    processedDecls := batchDecls
     projectDefs := collectProjectDefs env moduleNames batchModuleSet config projectDefs
 
   -- Collect defs referenced by theorem types across all loaded batches
