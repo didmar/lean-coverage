@@ -104,6 +104,25 @@ def discoverProjectModules (projectDir : System.FilePath) : IO (Array Name) := d
       modules := modules.push modName
   return modules
 
+/-- Import modules into non-conflicting environment batches, splitting only if
+    two modules define conflicting declarations (e.g., multiple executables defining `main`). -/
+private unsafe def importModulesPartitioned (mods : Array Name)
+    : IO (Array (Array Name × Environment)) := do
+  if mods.isEmpty then return #[]
+  let imports := mods.map fun m => { module := m : Import }
+  try
+    let env ← importModules imports {} (loadExts := true)
+    return #[(mods, env)]
+  catch e =>
+    let msg := toString e
+    if mods.size > 1 && (msg.splitOn "environment already contains").length > 1 then
+      let mid := mods.size / 2
+      let left ← importModulesPartitioned (mods.extract 0 mid)
+      let right ← importModulesPartitioned (mods.extract mid mods.size)
+      return left ++ right
+    else
+      throw e
+
 /-- Load the Lean environment for a project. -/
 unsafe def loadProjectEnv (projectDir : System.FilePath) : IO Environment := do
   let sysroot ← findSysroot
@@ -119,48 +138,74 @@ unsafe def loadProjectEnv (projectDir : System.FilePath) : IO Environment := do
 
 /-- Analyze a project and return results. -/
 unsafe def analyzeProject (config : Config) : IO AnalysisResult := do
-  let env ← loadProjectEnv config.projectDir
+  let sysroot ← findSysroot
+  let buildDir ← resolveBuildDir config.projectDir
+  let pkgPaths ← discoverPackagePaths config.projectDir
+  initSearchPath sysroot (buildDir :: pkgPaths)
   let projectModuleNames ← discoverProjectModules config.projectDir
-  let projectModuleSet : Lean.NameHashSet :=
-    projectModuleNames.foldl (init := {}) (·.insert ·)
-  let moduleNames := env.allImportedModuleNames
+  if projectModuleNames.isEmpty then
+    throw <| IO.userError s!"No .olean files found in {buildDir}\nPlease run `lake build` first."
+  enableInitializersExecution
+
+  -- Skip modules excluded by --exclude-module before importing
+  let modulesToLoad :=
+    if config.excludePatterns.isEmpty then projectModuleNames
+    else projectModuleNames.filter fun modName =>
+      !(Filter.matchesAnyPattern config.excludePatterns modName)
+
+  let envBatches ← importModulesPartitioned modulesToLoad
 
   -- Initialize module declarations map
   let initDecls : Std.HashMap Name (Array DeclInfo) :=
-    projectModuleNames.foldl (init := {}) fun acc modName =>
+    modulesToLoad.foldl (init := {}) fun acc modName =>
       if Filter.shouldIncludeModule config modName then acc.insert modName #[]
       else acc
 
-  -- Process all constants by iterating over const2ModIdx
-  let processedDecls := env.const2ModIdx.fold
-    (fun (acc : Std.HashMap Name (Array DeclInfo)) (name : Name) (modIdx : ModuleIdx) =>
-      if modIdx.toNat < moduleNames.size then
-        let modName := moduleNames[modIdx]!
-        if !projectModuleSet.contains modName then acc
-        else if !(Filter.shouldIncludeModule config modName) then acc
-        else if Filter.isExcludedDecl env name then acc
-        else
-          match env.find? name with
-          | none => acc
-          | some ci =>
-            let kind := classifyDecl env ci
-            if !(shouldAnalyze config kind) then acc
-            else if kind == .ax && (isStandardAxiom name || name == ``sorryAx) then acc
-            else
-              let axiomList := getAxioms env name
-              let status := determineStatus config axiomList
-              let decl : DeclInfo := {
-                name       := name
-                moduleName := modName
-                kind       := kind
-                status     := status
-                axioms     := axiomList
-              }
-              let current := acc.getD modName #[]
-              acc.insert modName (current.push decl)
-      else acc
-    )
-    initDecls
+  -- Process all constants across batches (each batch owns a disjoint subset of project modules)
+  let mut processedDecls := initDecls
+  let mut projectDefs : Std.HashSet (Name × Name) := {}
+  for (batchMods, env) in envBatches do
+    let batchModuleSet : Lean.NameHashSet :=
+      batchMods.foldl (init := {}) (·.insert ·)
+    let moduleNames := env.allImportedModuleNames
+    processedDecls := env.const2ModIdx.fold
+      (fun (acc : Std.HashMap Name (Array DeclInfo)) (name : Name) (modIdx : ModuleIdx) =>
+        if modIdx.toNat < moduleNames.size then
+          let modName := moduleNames[modIdx]!
+          if !batchModuleSet.contains modName then acc
+          else if !(Filter.shouldIncludeModule config modName) then acc
+          else if Filter.isExcludedDecl env name then acc
+          else
+            match env.find? name with
+            | none => acc
+            | some ci =>
+              let kind := classifyDecl env ci
+              if !(shouldAnalyze config kind) then acc
+              else if kind == .ax && (isStandardAxiom name || name == ``sorryAx) then acc
+              else
+                let axiomList := getAxioms env name
+                let status := determineStatus config axiomList
+                let decl : DeclInfo := {
+                  name       := name
+                  moduleName := modName
+                  kind       := kind
+                  status     := status
+                  axioms     := axiomList
+                }
+                let current := acc.getD modName #[]
+                acc.insert modName (current.push decl)
+        else acc
+      )
+      processedDecls
+    projectDefs := collectProjectDefs env moduleNames batchModuleSet config projectDefs
+
+  -- Collect defs referenced by theorem types across all loaded batches
+  let mut coveredDefs : Std.HashSet (Name × Name) := {}
+  for (batchMods, env) in envBatches do
+    let batchModuleSet : Lean.NameHashSet :=
+      batchMods.foldl (init := {}) (·.insert ·)
+    let moduleNames := env.allImportedModuleNames
+    coveredDefs := collectCoveredDefs env moduleNames batchModuleSet config projectDefs coveredDefs
 
   -- Resolve project name
   let projectName ← if config.projectDir.toString == "." then do
@@ -169,21 +214,14 @@ unsafe def analyzeProject (config : Config) : IO AnalysisResult := do
     else
       pure (config.projectDir.normalize.fileName.getD "unknown")
 
-  -- Collect all project defs (independent of --include defs)
-  let projectDefs := collectProjectDefs env moduleNames projectModuleSet config
-  -- Collect defs referenced by theorem types
-  let coveredDefs := collectCoveredDefs env moduleNames projectModuleSet config projectDefs
-
   -- Compute per-module def counts
-  let modDefTotal : Std.HashMap Name Nat := projectDefs.fold (init := {}) fun acc _ modName =>
+  let modDefTotal : Std.HashMap Name Nat := projectDefs.fold (init := {}) fun acc (modName, _) =>
     acc.insert modName (acc.getD modName 0 + 1)
-  let modDefCovered : Std.HashMap Name Nat := coveredDefs.fold (init := {}) fun acc defName =>
-    match projectDefs.get? defName with
-    | some modName => acc.insert modName (acc.getD modName 0 + 1)
-    | none => acc
+  let modDefCovered : Std.HashMap Name Nat := coveredDefs.fold (init := {}) fun acc (modName, _) =>
+    acc.insert modName (acc.getD modName 0 + 1)
 
   -- Build module results
-  let modules := projectModuleNames.filterMap fun modName =>
+  let modules := modulesToLoad.filterMap fun modName =>
     match processedDecls.get? modName with
     | some decls =>
       let sorted := decls.qsort (fun a b => toString a.name < toString b.name)
@@ -193,10 +231,12 @@ unsafe def analyzeProject (config : Config) : IO AnalysisResult := do
     | none => none
 
   -- Build uncovered defs list
-  let uncoveredDefs : Array DefCoverageInfo := projectDefs.fold (init := #[]) fun acc defName modName =>
-    if coveredDefs.contains defName then acc
+  let uncoveredDefs : Array DefCoverageInfo := projectDefs.fold (init := #[]) fun acc (modName, defName) =>
+    if coveredDefs.contains (modName, defName) then acc
     else acc.push { name := defName, moduleName := modName }
-  let uncoveredDefs := uncoveredDefs.qsort (fun a b => toString a.name < toString b.name)
+  let uncoveredDefs := uncoveredDefs.qsort (fun a b =>
+    if toString a.name == toString b.name then toString a.moduleName < toString b.moduleName
+    else toString a.name < toString b.name)
 
   return {
     projectName    := projectName
@@ -222,13 +262,14 @@ where
        | _ => false)
     | _ => false
 
-  /-- Collect all project def names and their module names. -/
+  /-- Collect all project def (moduleName, defName) pairs in a batch. -/
   collectProjectDefs (env : Environment) (moduleNames : Array Name)
-      (projectModuleSet : Lean.NameHashSet) (config : Config) : Std.HashMap Name Name :=
-    env.const2ModIdx.fold (fun (acc : Std.HashMap Name Name) (name : Name) (modIdx : ModuleIdx) =>
+      (batchModuleSet : Lean.NameHashSet) (config : Config)
+      (init : Std.HashSet (Name × Name)) : Std.HashSet (Name × Name) :=
+    env.const2ModIdx.fold (fun (acc : Std.HashSet (Name × Name)) (name : Name) (modIdx : ModuleIdx) =>
       if modIdx.toNat < moduleNames.size then
         let modName := moduleNames[modIdx]!
-        if !projectModuleSet.contains modName then acc
+        if !batchModuleSet.contains modName then acc
         else if !(Filter.shouldIncludeModule config modName) then acc
         else if Filter.isExcludedDecl env name then acc
         else if isAutoGeneratedDef name then acc
@@ -237,26 +278,33 @@ where
           | some (.defnInfo di) =>
             if Lean.Meta.isInstanceCore env di.name then acc
             else if env.isProjectionFn di.name then acc
-            else acc.insert name modName
+            else acc.insert (modName, name)
           | _ => acc
-      else acc) {}
+      else acc) init
 
-  /-- Collect defs referenced by theorem type expressions. -/
+  /-- Collect defs referenced by theorem type expressions in a batch. -/
   collectCoveredDefs (env : Environment) (moduleNames : Array Name)
-      (projectModuleSet : Lean.NameHashSet) (config : Config)
-      (projectDefs : Std.HashMap Name Name) : Lean.NameHashSet :=
-    env.const2ModIdx.fold (fun (acc : Lean.NameHashSet) (name : Name) (modIdx : ModuleIdx) =>
+      (batchModuleSet : Lean.NameHashSet) (config : Config)
+      (projectDefs : Std.HashSet (Name × Name))
+      (init : Std.HashSet (Name × Name)) : Std.HashSet (Name × Name) :=
+    env.const2ModIdx.fold (fun (acc : Std.HashSet (Name × Name)) (name : Name) (modIdx : ModuleIdx) =>
       if modIdx.toNat < moduleNames.size then
         let modName := moduleNames[modIdx]!
-        if !projectModuleSet.contains modName then acc
+        if !batchModuleSet.contains modName then acc
         else if !(Filter.shouldIncludeModule config modName) then acc
         else if Filter.isExcludedDecl env name then acc
         else
           match env.find? name with
           | some (.thmInfo ti) =>
             ti.type.foldConsts acc fun c acc =>
-              if projectDefs.contains c then acc.insert c else acc
+              match env.const2ModIdx.get? c with
+              | some cModIdx =>
+                if cModIdx.toNat < moduleNames.size then
+                  let key := (moduleNames[cModIdx]!, c)
+                  if projectDefs.contains key then acc.insert key else acc
+                else acc
+              | none => acc
           | _ => acc
-      else acc) {}
+      else acc) init
 
 end LeanCoverage.Analysis

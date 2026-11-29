@@ -124,11 +124,82 @@ private unsafe def testMinCoverageValidation : IO Bool := do
 
   return ok
 
+/-- Compile a small set of temporary `.lean` files into `.olean` files under
+    `/tmp/opencode/lean-coverage-test/<fixtureName>/.lake/build/lib/lean` so we can
+    run end-to-end tests against isolated synthetic projects. -/
+private def buildFixture (fixtureName : String) (modules : List (Name × String)) : IO System.FilePath := do
+  let root : System.FilePath := s!"/tmp/opencode/lean-coverage-test/{fixtureName}"
+  let buildDir := root / ".lake" / "build" / "lib" / "lean"
+  let srcDir := root / "src"
+  -- Clean previous run
+  if ← root.pathExists then
+    IO.FS.removeDirAll root
+  IO.FS.createDirAll buildDir
+  IO.FS.createDirAll srcDir
+  -- Preserve existing LEAN_PATH and prepend our fixture buildDir
+  let existingLeanPath := (← IO.getEnv "LEAN_PATH").getD ""
+  let leanPath :=
+    if existingLeanPath.isEmpty then buildDir.toString
+    else s!"{buildDir.toString}:{existingLeanPath}"
+  for (modName, content) in modules do
+    let relPath := System.FilePath.mk (modName.toString.replace "." "/")
+    let srcFile := srcDir / (relPath.withExtension "lean")
+    let oleanFile := buildDir / (relPath.withExtension "olean")
+    if let some p := srcFile.parent then IO.FS.createDirAll p
+    if let some p := oleanFile.parent then IO.FS.createDirAll p
+    IO.FS.writeFile srcFile content
+    let out ← IO.Process.output {
+      cmd := "lean"
+      args := #["-R", srcDir.toString, "-o", oleanFile.toString, srcFile.toString]
+      env := #[("LEAN_PATH", some leanPath)]
+    }
+    if out.exitCode != 0 then
+      throw <| IO.userError s!"Failed to compile fixture module {modName}:\n{out.stdout}\n{out.stderr}"
+  return root
+
+/-- Tests for Issue #4: projects with multiple executables (both defining `main`)
+    must not crash `analyzeProject`, and `--exclude-module` must skip excluded modules
+    before importing. -/
+private unsafe def testMultiExeProject : IO Bool := do
+  IO.println "Running: testMultiExeProject (Issue #4)"
+  let projDir ← buildFixture "multi_exe" [
+    (`Lib, "def double (n : Nat) : Nat := n + n\ntheorem double_zero : double 0 = 0 := rfl\n"),
+    (`MainA, "import Lib\ndef main : IO Unit := IO.println (double 1)\n"),
+    (`MainB, "import Lib\ndef main : IO Unit := IO.println (double 2)\n")
+  ]
+  let mut ok := true
+
+  -- 1. Analyzing the full multi-exe project must succeed without crashing on duplicate `main`
+  try
+    let res ← analyzeProject { projectDir := projDir }
+    let summary := Report.computeSummary res
+    ok := (← assertTrue "analyzeProject succeeds on multi-exe project (1 theorem proven)"
+      (summary.totalDeclarations == 1 && summary.proven == 1)
+      s!"got total={summary.totalDeclarations}, proven={summary.proven}") && ok
+    ok := (← assertTrue "analyzeProject covers Lib.double (1/3 defs: double covered, 2 mains uncovered)"
+      (res.defCovCovered == 1 && res.defCovTotal == 3)
+      s!"got {res.defCovCovered}/{res.defCovTotal}") && ok
+  catch e =>
+    ok := (← assertTrue "analyzeProject succeeds on multi-exe project" false s!"threw: {e}") && ok
+
+  -- 2. Excluding MainB via --exclude-module must succeed and omit MainB
+  try
+    let res ← analyzeProject { projectDir := projDir, excludePatterns := #["MainB"] }
+    let modNames := res.modules.map (·.moduleName)
+    ok := (← assertTrue "analyzeProject with --exclude-module MainB succeeds and omits MainB"
+      (!modNames.contains `MainB && modNames.contains `Lib && modNames.contains `MainA)
+      s!"got modules {repr modNames}") && ok
+  catch e =>
+    ok := (← assertTrue "analyzeProject with --exclude-module MainB succeeds" false s!"threw: {e}") && ok
+
+  return ok
+
 unsafe def main : IO UInt32 := do
   let mut ok := true
   ok := (← testEnvExtensionsLoaded) && ok
   ok := (← testExcludedTheoremsDoNotCoverDefs) && ok
   ok := (← testMinCoverageValidation) && ok
+  ok := (← testMultiExeProject) && ok
   if ok then
     IO.println "\nAll integration tests passed."
     return 0
