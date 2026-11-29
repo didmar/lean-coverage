@@ -43,14 +43,18 @@ def isExcludedDecl (env : Environment) (name : Name) : Bool :=
   isNoConfusion env name ||
   Lean.Meta.isMatcherCore env name
 
+private def ofCharList (cs : List Char) : String :=
+  cs.foldl String.push ""
+
 /-- Simple glob matching: supports `Foo.*` and `*.Bar` patterns. -/
 def matchesGlob (pattern : String) (name : String) : Bool :=
   if pattern == "*" then true
   else if pattern.endsWith ".*" then
-    let prefix_ := pattern.dropRight 2
+    let cs := pattern.toList
+    let prefix_ := ofCharList (cs.take (cs.length - 2))
     name == prefix_ || name.startsWith (prefix_ ++ ".")
   else if pattern.startsWith "*." then
-    let suffix := pattern.drop 2
+    let suffix := ofCharList (pattern.toList.drop 2)
     name == suffix || name.endsWith ("." ++ suffix)
   else
     name == pattern

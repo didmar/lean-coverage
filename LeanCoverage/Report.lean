@@ -17,11 +17,14 @@ def computeSummary (result : AnalysisResult) : Summary :=
         | .trusted   => { acc with totalDeclarations := acc.totalDeclarations + 1, trusted := acc.trusted + 1 }
         | .axiomatic => { acc with totalDeclarations := acc.totalDeclarations + 1, axiomatic := acc.axiomatic + 1 }
 
+private def repeatChar (c : Char) (n : Nat) : String :=
+  (List.replicate n c).foldl String.push ""
+
 private def padRight (s : String) (width : Nat) : String :=
-  s ++ String.mk (List.replicate (width - s.length) ' ')
+  s ++ repeatChar ' ' (width - s.length)
 
 private def padLeft (s : String) (width : Nat) : String :=
-  String.mk (List.replicate (width - s.length) ' ') ++ s
+  repeatChar ' ' (width - s.length) ++ s
 
 /-- Format a Float coverage ratio as a percentage string like "92.3%". -/
 def formatPercent (f : Float) : String :=
@@ -39,7 +42,7 @@ private def printTerminal (result : AnalysisResult) (summary : Summary) : IO Uni
              (if showStrictCols then padLeft "Trusted" 9 ++ padLeft "Axiom" 8 else "") ++
              padLeft "Proof Cov" 10 ++ padLeft "Def Cov" 10
   IO.println hdr
-  IO.println (String.mk (List.replicate hdr.length '─'))
+  IO.println (repeatChar '─' hdr.length)
   for mod in result.modules do
     let total := mod.declarations.size
     let proven := mod.declarations.filter (·.status == .proven) |>.size
@@ -57,7 +60,7 @@ private def printTerminal (result : AnalysisResult) (summary : Summary) : IO Uni
                padLeft (formatPercent cov) 10 ++
                padLeft (formatPercent defCov) 10
     IO.println row
-  IO.println (String.mk (List.replicate hdr.length '─'))
+  IO.println (repeatChar '─' hdr.length)
   let totalRow := padRight "TOTAL" 40 ++
                   padLeft (toString summary.totalDeclarations) 8 ++
                   padLeft (toString summary.proven) 8 ++

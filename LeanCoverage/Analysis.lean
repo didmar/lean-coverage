@@ -10,13 +10,19 @@ open Lean
 def isStandardAxiom (name : Name) : Bool :=
   name == ``propext || name == ``Classical.choice || name == ``Quot.sound
 
-/-- Check if an axiom name is a compiler-trust axiom (introduced by `native_decide`). -/
+/-- Check if an axiom name is a compiler-trust axiom (introduced by `native_decide`).
+    Handles both `Lean.trustCompiler`/`Lean.ofReduceBool`/`Lean.ofReduceNat` (Lean ≤ 4.26)
+    and `*.native_decide.*` axioms (Lean ≥ 4.27). -/
 def isTrustCompilerAxiom (name : Name) : Bool :=
-  name == ``Lean.trustCompiler || name == ``Lean.ofReduceBool || name == ``Lean.ofReduceNat
-
-/-- Get the transitive axiom closure for a constant. -/
-def getAxioms (env : Environment) (name : Name) : Array Name :=
-  ((CollectAxioms.collect name).run env |>.run {}).2.axioms
+  name == `Lean.trustCompiler ||
+  name == `Lean.ofReduceBool ||
+  name == `Lean.ofReduceNat ||
+  hasNativeDecideComponent name
+where
+  hasNativeDecideComponent : Name → Bool
+    | .str p s => s == "native_decide" || hasNativeDecideComponent p
+    | .num p _ => hasNativeDecideComponent p
+    | .anonymous => false
 
 private structure AxiomSccState where
   index       : Std.HashMap Name Nat := {}
@@ -106,6 +112,10 @@ private def collectAxiomsCached (env : Environment) (name : Name)
   else
     let (_, st') := (tarjanVisit env name).run st
     (st'.cache.getD name #[], st')
+
+/-- Get the transitive axiom closure for a constant. -/
+def getAxioms (env : Environment) (name : Name) : Array Name :=
+  (collectAxiomsCached env name {}).1
 
 /-- Classify a ConstantInfo into a DeclKind. -/
 def classifyDecl (env : Environment) (ci : ConstantInfo) : DeclKind :=
@@ -217,7 +227,8 @@ def discoverProjectModules (projectDir : System.FilePath) : IO (Array Name) := d
     let path := file.toString
     if path.endsWith ".olean" then
       -- Strip build dir prefix and .olean suffix, convert / to .
-      let relPath := (path.drop (buildDirStr.length + 1) |>.dropRight 6).replace "\\" "/"
+      let cs := path.toList.drop (buildDirStr.length + 1)
+      let relPath := ((cs.take (cs.length - 6)).foldl String.push "").replace "\\" "/"
       if hasSource relPath then
         let modName := pathToModuleName relPath
         modules := modules.push modName
@@ -230,6 +241,7 @@ private unsafe def importModulesPartitioned (mods : Array Name)
   if mods.isEmpty then return #[]
   let imports := mods.map fun m => { module := m : Import }
   try
+    enableInitializersExecution
     let env ← importModules imports {} (loadExts := true)
     return #[(mods, env)]
   catch e =>

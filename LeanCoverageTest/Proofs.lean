@@ -19,11 +19,13 @@ theorem isStandardAxiom_sorryAx_false : isStandardAxiom ``sorryAx = false := by 
 
 /-! ## Analysis.isTrustCompilerAxiom -/
 
-theorem isTrustCompilerAxiom_trustCompiler : isTrustCompilerAxiom ``Lean.trustCompiler = true := by decide
+theorem isTrustCompilerAxiom_trustCompiler : isTrustCompilerAxiom `Lean.trustCompiler = true := by decide
 
-theorem isTrustCompilerAxiom_ofReduceBool : isTrustCompilerAxiom ``Lean.ofReduceBool = true := by decide
+theorem isTrustCompilerAxiom_ofReduceBool : isTrustCompilerAxiom `Lean.ofReduceBool = true := by decide
 
-theorem isTrustCompilerAxiom_ofReduceNat : isTrustCompilerAxiom ``Lean.ofReduceNat = true := by decide
+theorem isTrustCompilerAxiom_ofReduceNat : isTrustCompilerAxiom `Lean.ofReduceNat = true := by decide
+
+theorem isTrustCompilerAxiom_nativeDecide : isTrustCompilerAxiom `foo._native.native_decide.ax_1_1 = true := by decide
 
 theorem isTrustCompilerAxiom_propext_false : isTrustCompilerAxiom ``propext = false := by decide
 

@@ -44,7 +44,9 @@ private def parseFloat? (s : String) : Option Float :=
   | _ => none
 
 private def trimStr (s : String) : String :=
-  s.trim
+  let cs := s.toList.dropWhile Char.isWhitespace
+  let cs := cs.reverse.dropWhile Char.isWhitespace |>.reverse
+  cs.foldl String.push ""
 
 private def splitEqArg (arg : String) : Option (String × String) :=
   match arg.splitOn "=" with
