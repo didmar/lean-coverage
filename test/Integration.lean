@@ -440,6 +440,39 @@ private unsafe def testAxiomCachingPerfAndExactness : IO Bool := do
 
   return ok
 
+/-- Tests for Issue #17: auxiliary recursor sub-declarations (`*.brecOn*.eq`, `*.brecOn*.go`)
+    generated for recursive/nested inductives must be excluded from both proof and def coverage. -/
+private unsafe def testAuxRecursorSubDeclsExcluded : IO Bool := do
+  IO.println "Running: testAuxRecursorSubDeclsExcluded (Issue #17)"
+  let projDir ← buildFixture "aux_rec_subdecls" [
+    (`NestedInd,
+      "inductive JsonVal where\n" ++
+      "  | str (s : String)\n" ++
+      "  | arr (xs : List JsonVal)\n" ++
+      "def isStr : JsonVal → Bool\n" ++
+      "  | .str _ => true\n" ++
+      "  | _ => false\n")
+  ]
+  let mut ok := true
+
+  let res ← analyzeProject { projectDir := projDir }
+  let summary := Report.computeSummary res
+  let declNames := res.modules.foldl (init := #[]) fun acc m =>
+    acc ++ m.declarations.map (·.name)
+  ok := (← assertTrue "no brecOn*.eq theorems leak into proof coverage (total == 0)"
+    (summary.totalDeclarations == 0) s!"got decls={repr declNames}") && ok
+  ok := (← assertTrue "no brecOn*.go defs leak into def coverage (0/1 covered)"
+    (res.defCovTotal == 1 && res.defCovCovered == 0)
+    s!"got {res.defCovCovered}/{res.defCovTotal}, uncovered={repr (res.uncoveredDefs.map (·.name))}") && ok
+
+  let defRes ← analyzeProject { projectDir := projDir, includeDefs := true }
+  let defNames := defRes.modules.foldl (init := #[]) fun acc m =>
+    acc ++ m.declarations.map (·.name)
+  ok := (← assertTrue "--include defs reports only user def `isStr` (no brecOn*.go or brecOn*.eq)"
+    (defNames == #[`isStr]) s!"got defNames={repr defNames}") && ok
+
+  return ok
+
 unsafe def main : IO UInt32 := do
   let mut ok := true
   ok := (← testEnvExtensionsLoaded) && ok
@@ -454,6 +487,7 @@ unsafe def main : IO UInt32 := do
   ok := (← testProjectNameResolution) && ok
   ok := (← testBareAxiomStatus) && ok
   ok := (← testAxiomCachingPerfAndExactness) && ok
+  ok := (← testAuxRecursorSubDeclsExcluded) && ok
   if ok then
     IO.println "\nAll integration tests passed."
     return 0

@@ -27,11 +27,19 @@ where
       s == "eq_def" || s == "eq_unfold"
     | _ => false
 
+/-- Check if any ancestor of `name` is an auxiliary recursor (e.g. `T.brecOn.go`,
+    `T.brecOn.eq`, `T.brecOn_1.eq`). -/
+private def hasAuxRecursorAncestor (env : Environment) : Name → Bool
+  | .str parent _ => isAuxRecursor env parent || hasAuxRecursorAncestor env parent
+  | .num parent _ => hasAuxRecursorAncestor env parent
+  | .anonymous    => false
+
 /-- Environment-aware exclusion check.
     Adds authoritative env extension checks on top of name-based heuristics. -/
 def isExcludedDecl (env : Environment) (name : Name) : Bool :=
   isExcludedName name ||
   isAuxRecursor env name ||
+  hasAuxRecursorAncestor env name ||
   isNoConfusion env name ||
   Lean.Meta.isMatcherCore env name
 
