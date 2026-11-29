@@ -155,6 +155,24 @@ theorem defCoverage_empty (p v : String) :
     (AnalysisResult.defCoverage { projectName := p, leanVersion := v, modules := #[] }) = 1.0 := by
   rfl
 
+theorem allDefCoverage_empty (p v : String) :
+    (AnalysisResult.allDefCoverage { projectName := p, leanVersion := v, modules := #[] }) = 1.0 := by
+  rfl
+
+/-! ## Analysis.isIOType -/
+
+theorem isIOType_io :
+    isIOType (.app (.const `IO []) (.const `Unit [])) = true := by decide
+
+theorem isIOType_forall_io :
+    isIOType (.forallE `x (.const `Nat []) (.app (.const `IO []) (.const `Unit [])) .default) = true := by decide
+
+theorem isIOType_baseIO :
+    isIOType (.app (.const `BaseIO []) (.const `Nat [])) = true := by decide
+
+theorem isIOType_nat_false :
+    isIOType (.const `Nat []) = false := by decide
+
 /-! ## Toolchain.extractVersion -/
 
 theorem extractVersion_standard :

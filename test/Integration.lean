@@ -209,10 +209,13 @@ private unsafe def testMultiExeProject : IO Bool := do
     let proven := (summary.getObjValAs? Nat "proven").toOption
     let defCov := (summary.getObjValAs? Nat "defCovCovered").toOption
     let defTot := (summary.getObjValAs? Nat "defCovTotal").toOption
+    let allCov := (summary.getObjValAs? Nat "allDefCovCovered").toOption
+    let allTot := (summary.getObjValAs? Nat "allDefCovTotal").toOption
     ok := (← assertTrue "CLI succeeds on multi-exe project (1 theorem proven)"
       (total == some 1 && proven == some 1) s!"got total={repr total}, proven={repr proven}") && ok
-    ok := (← assertTrue "CLI covers Lib.double (1/3 defs: double covered, 2 mains uncovered)"
-      (defCov == some 1 && defTot == some 3) s!"got {repr defCov}/{repr defTot}") && ok
+    ok := (← assertTrue "CLI covers Lib.double (1/1 pure defs, 1/3 all defs with 2 IO mains)"
+      (defCov == some 1 && defTot == some 1 && allCov == some 1 && allTot == some 3)
+      s!"got pure={repr defCov}/{repr defTot}, all={repr allCov}/{repr allTot}") && ok
 
   match ← runCliJson #["--project", projDir.toString, "--exclude-module", "MainB"] with
   | .error e =>
@@ -611,6 +614,67 @@ private unsafe def testCrossToolchainProject : IO Bool := do
 
   return ok
 
+/-- Tests for pure def coverage (main) vs all-def coverage (extra), plus excluding
+    `unsafe` defs and `where`-block helper sub-defs. -/
+private unsafe def testPureVsAllDefCoverage : IO Bool := do
+  IO.println "Running: testPureVsAllDefCoverage"
+  let projDir ← buildFixture "pure_vs_all_defs" [
+    (`PureMod,
+      "def pureCovered (n : Nat) : Nat := go n\n" ++
+      "where\n" ++
+      "  go (k : Nat) : Nat := k + 1\n" ++
+      "def pureUncovered (n : Nat) : Nat := n * 2\n" ++
+      "def ioAction : IO Unit := IO.println \"hi\"\n" ++
+      "def baseIoAction : BaseIO Nat := pure 0\n" ++
+      "unsafe def unsafeFn : Nat := 42\n" ++
+      "theorem pureCovered_zero : pureCovered 0 = 1 := rfl\n")
+  ]
+  let mut ok := true
+
+  match ← runCliJson #["--project", projDir.toString] with
+  | .error e =>
+    ok := (← assertTrue "CLI --format json succeeds on pure_vs_all_defs" false e) && ok
+  | .ok json =>
+    let summary := json.getObjValD "summary"
+    let pureCov := (summary.getObjValAs? Nat "defCovCovered").toOption
+    let pureTot := (summary.getObjValAs? Nat "defCovTotal").toOption
+    let allCov := (summary.getObjValAs? Nat "allDefCovCovered").toOption
+    let allTot := (summary.getObjValAs? Nat "allDefCovTotal").toOption
+    let uncovered := jsonUncoveredNames json
+    let uncoveredIO := match json.getObjValD "uncoveredIODefinitions" with
+      | .arr a => a.filterMap fun (item : Lean.Json) => (item.getObjValAs? String "name").toOption
+      | _ => #[]
+
+    -- Pure defs: pureCovered (covered) + pureUncovered (uncovered) = 1/2
+    -- (where-helper `pureCovered.go`, `unsafeFn`, and IO defs excluded from pure count)
+    ok := (← assertTrue "pure def coverage is 1/2 (excludes IO, unsafe, and where-helper)"
+      (pureCov == some 1 && pureTot == some 2)
+      s!"got pure={repr pureCov}/{repr pureTot}, uncovered={repr uncovered}") && ok
+    -- All safe defs: 2 pure + 2 IO = 1/4 (excludes unsafeFn and where-helper)
+    ok := (← assertTrue "all-def coverage is 1/4 (includes IO, excludes unsafe and where-helper)"
+      (allCov == some 1 && allTot == some 4)
+      s!"got all={repr allCov}/{repr allTot}") && ok
+    ok := (← assertTrue "uncoveredDefinitions contains only pureUncovered"
+      (uncovered == #["pureUncovered"]) s!"got uncovered={repr uncovered}") && ok
+    ok := (← assertTrue "uncoveredIODefinitions contains baseIoAction and ioAction"
+      (uncoveredIO.contains "ioAction" && uncoveredIO.contains "baseIoAction" && uncoveredIO.size == 2)
+      s!"got uncoveredIO={repr uncoveredIO}") && ok
+
+  -- Terminal output shows both pure def coverage (50.0%) and all-def coverage (25.0%)
+  let termOut ← runCliSubproc #["--project", projDir.toString, "--format", "terminal"]
+  let hasSubstr (s sub : String) : Bool := (s.splitOn sub).length > 1
+  ok := (← assertTrue "terminal output shows pure def coverage (50.0%) and all-def coverage (25.0%)"
+    (hasSubstr termOut.stdout "50.0%" && hasSubstr termOut.stdout "25.0%")
+    s!"stdout:\n{termOut.stdout}") && ok
+
+  -- Oneline output shows both pure and all def coverage
+  let lineOut ← runCliSubproc #["--project", projDir.toString, "--format", "oneline"]
+  ok := (← assertTrue "oneline output shows pure def coverage (50.0%) and all-def coverage (25.0%)"
+    (hasSubstr lineOut.stdout "50.0%" && hasSubstr lineOut.stdout "25.0%")
+    s!"stdout:\n{lineOut.stdout}") && ok
+
+  return ok
+
 unsafe def main : IO UInt32 := do
   let mut ok := true
   ok := (← testEnvExtensionsLoaded) && ok
@@ -628,6 +692,7 @@ unsafe def main : IO UInt32 := do
   ok := (← testAuxRecursorSubDeclsExcluded) && ok
   ok := (← testStaleOleanIgnored) && ok
   ok := (← testCrossToolchainProject) && ok
+  ok := (← testPureVsAllDefCoverage) && ok
   if ok then
     IO.println "\nAll integration tests passed."
     return 0

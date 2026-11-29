@@ -67,10 +67,12 @@ structure DeclInfo where
   deriving Repr
 
 structure ModuleResult where
-  moduleName   : Lean.Name
-  declarations : Array DeclInfo
-  defTotal     : Nat := 0
-  defCovered   : Nat := 0
+  moduleName    : Lean.Name
+  declarations  : Array DeclInfo
+  defTotal      : Nat := 0
+  defCovered    : Nat := 0
+  allDefTotal   : Nat := 0
+  allDefCovered : Nat := 0
   deriving Repr
 
 structure DefCoverageInfo where
@@ -79,12 +81,15 @@ structure DefCoverageInfo where
   deriving Repr
 
 structure AnalysisResult where
-  projectName    : String
-  leanVersion    : String
-  modules        : Array ModuleResult
-  defCovTotal    : Nat := 0
-  defCovCovered  : Nat := 0
-  uncoveredDefs  : Array DefCoverageInfo := #[]
+  projectName      : String
+  leanVersion      : String
+  modules          : Array ModuleResult
+  defCovTotal      : Nat := 0
+  defCovCovered    : Nat := 0
+  allDefCovTotal   : Nat := 0
+  allDefCovCovered : Nat := 0
+  uncoveredDefs    : Array DefCoverageInfo := #[]
+  uncoveredIODefs  : Array DefCoverageInfo := #[]
   deriving Repr
 
 namespace AnalysisResult
@@ -92,6 +97,10 @@ namespace AnalysisResult
 def defCoverage (r : AnalysisResult) : Float :=
   if r.defCovTotal == 0 then 1.0
   else Float.ofNat r.defCovCovered / Float.ofNat r.defCovTotal
+
+def allDefCoverage (r : AnalysisResult) : Float :=
+  if r.allDefCovTotal == 0 then 1.0
+  else Float.ofNat r.allDefCovCovered / Float.ofNat r.allDefCovTotal
 
 end AnalysisResult
 

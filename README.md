@@ -242,8 +242,8 @@ The standard axioms (`propext`, `Classical.choice`, `Quot.sound`) are filtered o
 
 A `def` can be "proven" (no `sorry`) while having zero theorems about it — meaning nobody has verified any property of it. Definition coverage is a complementary metric that answers: *which definitions are actually referenced by theorem statements?*
 
-1. Collects all project `def`s (excluding instances, projections, and compiler-generated definitions)
-2. Scans all theorem type expressions (using `Lean.Expr.foldConsts`) to find which `def`s are referenced
-3. Reports uncovered definitions — those not mentioned in any theorem's type
+1. Collects all safe project `def`s (excluding instances, projections, `unsafe` defs, `where`-block helpers, and compiler-generated definitions), distinguishing pure defs from `IO`/`EIO`/`BaseIO`/`EST` defs
+2. Scans all user theorem type expressions (using `Lean.Expr.foldConsts`) to find which `def`s are referenced
+3. Reports **pure def coverage** as the primary metric alongside **all-def coverage** (including `IO` defs) in parentheses when `IO` defs are present, and lists uncovered pure and `IO` definitions separately
 
 **Note:** Ephemeral commands like `#check` are not counted — the tool analyzes compiled `.olean` environments, which only contain persistent declarations. Source-level `#check` support may be added in a future version.
