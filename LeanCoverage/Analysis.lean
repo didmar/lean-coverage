@@ -115,7 +115,7 @@ unsafe def loadProjectEnv (projectDir : System.FilePath) : IO Environment := do
     throw <| IO.userError s!"No .olean files found in {buildDir}\nPlease run `lake build` first."
   enableInitializersExecution
   let imports := projectModules.map fun m => { module := m : Import }
-  importModules imports {}
+  importModules imports {} (loadExts := true)
 
 /-- Analyze a project and return results. -/
 unsafe def analyzeProject (config : Config) : IO AnalysisResult := do
