@@ -212,7 +212,7 @@ unsafe def analyzeProject (config : Config) : IO AnalysisResult := do
     let batchModuleSet : Lean.NameHashSet :=
       batchMods.foldl (init := {}) (·.insert ·)
     let moduleNames := env.allImportedModuleNames
-    coveredDefs := collectCoveredDefs env moduleNames batchModuleSet config projectDefs coveredDefs
+    coveredDefs := collectCoveredDefs env moduleNames batchModuleSet projectDefs coveredDefs
 
   -- Resolve project name
   let projectName ← if config.projectDir.toString == "." then do
@@ -292,14 +292,13 @@ where
 
   /-- Collect defs referenced by theorem type expressions in a batch. -/
   collectCoveredDefs (env : Environment) (moduleNames : Array Name)
-      (batchModuleSet : Lean.NameHashSet) (config : Config)
+      (batchModuleSet : Lean.NameHashSet)
       (projectDefs : Std.HashSet (Name × Name))
       (init : Std.HashSet (Name × Name)) : Std.HashSet (Name × Name) :=
     env.const2ModIdx.fold (fun (acc : Std.HashSet (Name × Name)) (name : Name) (modIdx : ModuleIdx) =>
       if modIdx.toNat < moduleNames.size then
         let modName := moduleNames[modIdx]!
         if !batchModuleSet.contains modName then acc
-        else if !(Filter.shouldIncludeModule config modName) then acc
         else if Filter.isExcludedDecl env name then acc
         else
           match env.find? name with
