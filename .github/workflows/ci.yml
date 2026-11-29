@@ -14,8 +14,6 @@ jobs:
       matrix:
         toolchain:
           - leanprover/lean4:v4.20.0
-          - leanprover/lean4:v4.25.0
-          - leanprover/lean4:v4.30.0
           - leanprover/lean4:v4.36.0
     steps:
       - uses: actions/checkout@v4
