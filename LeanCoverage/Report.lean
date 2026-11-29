@@ -33,14 +33,19 @@ def formatPercent (f : Float) : String :=
 /-- Print terminal table output. -/
 private def printTerminal (result : AnalysisResult) (summary : Summary) : IO Unit := do
   IO.println s!"lean-coverage report: {result.projectName}\n"
+  let showStrictCols := summary.trusted > 0 || summary.axiomatic > 0
   let hdr := padRight "Module" 40 ++ padLeft "Total" 8 ++ padLeft "Proven" 8 ++
-             padLeft "Sorry" 8 ++ padLeft "Proof Cov" 10 ++ padLeft "Def Cov" 10
+             padLeft "Sorry" 8 ++
+             (if showStrictCols then padLeft "Trusted" 9 ++ padLeft "Axiom" 8 else "") ++
+             padLeft "Proof Cov" 10 ++ padLeft "Def Cov" 10
   IO.println hdr
   IO.println (String.mk (List.replicate hdr.length '─'))
   for mod in result.modules do
     let total := mod.declarations.size
     let proven := mod.declarations.filter (·.status == .proven) |>.size
     let sryN := mod.declarations.filter (·.status == .hasSorry) |>.size
+    let trustedN := mod.declarations.filter (·.status == .trusted) |>.size
+    let axiomN := mod.declarations.filter (·.status == .axiomatic) |>.size
     let cov := if total == 0 then 1.0 else Float.ofNat proven / Float.ofNat total
     let defCov := if mod.defTotal == 0 then 1.0
                   else Float.ofNat mod.defCovered / Float.ofNat mod.defTotal
@@ -48,6 +53,7 @@ private def printTerminal (result : AnalysisResult) (summary : Summary) : IO Uni
                padLeft (toString total) 8 ++
                padLeft (toString proven) 8 ++
                padLeft (toString sryN) 8 ++
+               (if showStrictCols then padLeft (toString trustedN) 9 ++ padLeft (toString axiomN) 8 else "") ++
                padLeft (formatPercent cov) 10 ++
                padLeft (formatPercent defCov) 10
     IO.println row
@@ -56,6 +62,7 @@ private def printTerminal (result : AnalysisResult) (summary : Summary) : IO Uni
                   padLeft (toString summary.totalDeclarations) 8 ++
                   padLeft (toString summary.proven) 8 ++
                   padLeft (toString summary.sorryCount) 8 ++
+                  (if showStrictCols then padLeft (toString summary.trusted) 9 ++ padLeft (toString summary.axiomatic) 8 else "") ++
                   padLeft (formatPercent summary.coverage) 10 ++
                   padLeft (formatPercent result.defCoverage) 10
   IO.println totalRow
@@ -66,6 +73,22 @@ private def printTerminal (result : AnalysisResult) (summary : Summary) : IO Uni
   if !sorryDecls.isEmpty then
     IO.println s!"\nDeclarations using sorry ({sorryDecls.size}):"
     for decl in sorryDecls do
+      IO.println s!"  - {decl.name} ({decl.kind})"
+  -- List trusted declarations (native_decide)
+  let trustedDecls := result.modules.foldl (init := #[]) fun acc mod =>
+    mod.declarations.foldl (init := acc) fun acc decl =>
+      if decl.status == .trusted then acc.push decl else acc
+  if !trustedDecls.isEmpty then
+    IO.println s!"\nTrusted declarations (native_decide) ({trustedDecls.size}):"
+    for decl in trustedDecls do
+      IO.println s!"  - {decl.name} ({decl.kind})"
+  -- List axiomatic declarations
+  let axiomaticDecls := result.modules.foldl (init := #[]) fun acc mod =>
+    mod.declarations.foldl (init := acc) fun acc decl =>
+      if decl.status == .axiomatic then acc.push decl else acc
+  if !axiomaticDecls.isEmpty then
+    IO.println s!"\nAxiomatic declarations ({axiomaticDecls.size}):"
+    for decl in axiomaticDecls do
       IO.println s!"  - {decl.name} ({decl.kind})"
   -- List user axioms
   let axiomDecls := result.modules.foldl (init := #[]) fun acc mod =>

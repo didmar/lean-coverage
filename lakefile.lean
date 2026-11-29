@@ -24,7 +24,7 @@ lean_exe «lean-coverage» where
 script test do
   let build ← IO.Process.spawn {
     cmd := "lake"
-    args := #["build", "LeanCoverage", "LeanCoverageTest"]
+    args := #["build", "lean-coverage", "LeanCoverageTest"]
   }
   let buildCode ← build.wait
   if buildCode != 0 then
