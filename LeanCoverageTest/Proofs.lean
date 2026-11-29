@@ -2,6 +2,7 @@ import LeanCoverage.Analysis
 import LeanCoverage.Filter
 import LeanCoverage.Report
 import LeanCoverage.Toolchain
+import LeanCoverage.Cli
 
 namespace LeanCoverageTest.Proofs
 
@@ -164,5 +165,55 @@ theorem extractVersion_bare :
 
 theorem extractVersion_vPrefix :
     Toolchain.extractVersion "v4.25.0-rc1" = "4.25.0-rc1" := by native_decide
+
+/-! ## VerificationStatus.label -/
+
+theorem statusLabel_nonempty (s : VerificationStatus) : s.label ≠ "" := by
+  cases s <;> simp [VerificationStatus.label]
+
+/-! ## Summary.coverage -/
+
+theorem summaryCoverage_empty :
+    Summary.coverage { totalDeclarations := 0, proven := 0, sorryCount := 0, trusted := 0, axiomatic := 0 } = 1.0 := by
+  rfl
+
+/-! ## Filter.matchesAnyPattern -/
+
+theorem matchesAnyPattern_empty (name : Name) :
+    matchesAnyPattern #[] name = true := by
+  simp [matchesAnyPattern]
+
+theorem matchesAnyPattern_match_concrete :
+    matchesAnyPattern #["Foo.*", "Bar.*"] `Foo.Baz = true := by native_decide
+
+theorem matchesAnyPattern_noMatch_concrete :
+    matchesAnyPattern #["Foo.*"] `Bar.Baz = false := by native_decide
+
+/-! ## Report.formatPercent -/
+
+theorem formatPercent_zero : formatPercent 0.0 = "0.0%" := by native_decide
+
+theorem formatPercent_one : formatPercent 1.0 = "100.0%" := by native_decide
+
+theorem formatPercent_half : formatPercent 0.5 = "50.0%" := by native_decide
+
+/-! ## Cli.parseArgs -/
+
+theorem parseArgs_help :
+    (match parseArgs ["--help"] with | .ok .showHelp => true | _ => false) = true := by rfl
+
+theorem parseArgs_version :
+    (match parseArgs ["--version"] with | .ok .showVersion => true | _ => false) = true := by rfl
+
+theorem parseArgs_strict :
+    (match parseArgs ["--strict", "--format", "json"] with
+     | .ok (.run cfg) => cfg.strict && cfg.format == .json
+     | _ => false) = true := by native_decide
+
+theorem parseArgs_invalidFormat :
+    (match parseArgs ["--format", "xml"] with | .error _ => true | _ => false) = true := by native_decide
+
+theorem parseArgs_invalidMinCoverage :
+    (match parseArgs ["--min-coverage", "80%"] with | .error _ => true | _ => false) = true := by native_decide
 
 end LeanCoverageTest.Proofs
