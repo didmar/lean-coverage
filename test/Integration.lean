@@ -342,6 +342,46 @@ private unsafe def testProjectNameResolution : IO Bool := do
 
   return ok
 
+/-- Tests for Issue #11: bare user `axiom` declarations must be classified as `.axiomatic`
+    (never `.proven`), even in default non-strict mode, while theorems using them still
+    follow `--strict`. -/
+private unsafe def testBareAxiomStatus : IO Bool := do
+  IO.println "Running: testBareAxiomStatus (Issue #11)"
+  let projDir ← buildFixture "bare_axiom" [
+    (`AxiomMod,
+      "axiom assumedClaim : True\n" ++
+      "theorem usesClaim : True := assumedClaim\n" ++
+      "theorem pureThm : 1 = 1 := rfl\n")
+  ]
+  let mut ok := true
+
+  -- Default (non-strict) mode: bare axiom is .axiomatic, theorem using it is .proven
+  let resDefault ← analyzeProject { projectDir := projDir, strict := false }
+  let declsDefault := resDefault.modules.foldl (init := #[]) (· ++ ·.declarations)
+  let statusOf (decls : Array DeclInfo) (n : Name) := (decls.find? (·.name == n)).map (·.status)
+
+  ok := (← assertTrue "bare axiom `assumedClaim` is .axiomatic in default mode (not .proven)"
+    (statusOf declsDefault `assumedClaim == some .axiomatic)
+    s!"got {repr (statusOf declsDefault `assumedClaim)}") && ok
+  ok := (← assertTrue "theorem `usesClaim` depending on axiom is .proven in default mode"
+    (statusOf declsDefault `usesClaim == some .proven)
+    s!"got {repr (statusOf declsDefault `usesClaim)}") && ok
+  ok := (← assertTrue "theorem `pureThm` is .proven in default mode"
+    (statusOf declsDefault `pureThm == some .proven)
+    s!"got {repr (statusOf declsDefault `pureThm)}") && ok
+
+  -- Strict mode: both bare axiom and theorem using it are .axiomatic
+  let resStrict ← analyzeProject { projectDir := projDir, strict := true }
+  let declsStrict := resStrict.modules.foldl (init := #[]) (· ++ ·.declarations)
+  ok := (← assertTrue "bare axiom `assumedClaim` is .axiomatic in strict mode"
+    (statusOf declsStrict `assumedClaim == some .axiomatic)
+    s!"got {repr (statusOf declsStrict `assumedClaim)}") && ok
+  ok := (← assertTrue "theorem `usesClaim` is .axiomatic in strict mode"
+    (statusOf declsStrict `usesClaim == some .axiomatic)
+    s!"got {repr (statusOf declsStrict `usesClaim)}") && ok
+
+  return ok
+
 unsafe def main : IO UInt32 := do
   let mut ok := true
   ok := (← testEnvExtensionsLoaded) && ok
@@ -354,6 +394,7 @@ unsafe def main : IO UInt32 := do
   ok := (← testTerminalStrictOutput) && ok
   ok := (← testModuleFilterPreservesDefCoverage) && ok
   ok := (← testProjectNameResolution) && ok
+  ok := (← testBareAxiomStatus) && ok
   if ok then
     IO.println "\nAll integration tests passed."
     return 0
