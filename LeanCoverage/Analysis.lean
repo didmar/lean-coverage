@@ -48,7 +48,7 @@ private partial def tarjanVisit (env : Environment) (v : Name) : StateM AxiomScc
     nextIdx := vIdx + 1
   }
   let (initAxs, deps) : NameHashSet × Array Name :=
-    match env.checked.get.find? v with
+    match env.find? v with
     | some (.axiomInfo ci)  => (({} : NameHashSet).insert v, ci.type.getUsedConstants)
     | some (.defnInfo ci)   => ({}, ci.type.getUsedConstants ++ ci.value.getUsedConstants)
     | some (.thmInfo ci)    => ({}, ci.type.getUsedConstants ++ ci.value.getUsedConstants)

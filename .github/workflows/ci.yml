@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-matrix:
+    name: Test (${{ matrix.toolchain }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain:
+          - leanprover/lean4:v4.20.0
+          - leanprover/lean4:v4.25.0
+          - leanprover/lean4:v4.30.0
+          - leanprover/lean4:v4.36.0
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Lean toolchain
+        run: echo "${{ matrix.toolchain }}" > lean-toolchain
+
+      - name: Install Lean
+        uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+          build: false
+
+      - name: Run tests
+        run: lake test
+
+  test-cross-toolchain:
+    name: Cross-toolchain dispatch (v4.25.0 -> v4.36.0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install primary Lean toolchain
+        uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+          build: false
+
+      - name: Install alternate Lean toolchain
+        run: elan toolchain install leanprover/lean4:v4.36.0
+
+      - name: Run tests (including cross-toolchain dispatch)
+        run: lake test
