@@ -81,6 +81,36 @@ theorem shouldAnalyze_ctor (config : Config) : shouldAnalyze config .ctor = fals
 theorem shouldAnalyze_recr (config : Config) : shouldAnalyze config .recr = false := by rfl
 theorem shouldAnalyze_quot (config : Config) : shouldAnalyze config .quot = false := by rfl
 
+/-! ## Analysis.classifyDecl -/
+
+theorem classifyDecl_thm (env : Environment) (v : TheoremVal) :
+    classifyDecl env (.thmInfo v) = .thm := by rfl
+
+theorem classifyDecl_axiom (env : Environment) (v : AxiomVal) :
+    classifyDecl env (.axiomInfo v) = .ax := by rfl
+
+theorem classifyDecl_opaque (env : Environment) (v : OpaqueVal) :
+    classifyDecl env (.opaqueInfo v) = .opaq := by rfl
+
+theorem classifyDecl_ctor (env : Environment) (v : ConstructorVal) :
+    classifyDecl env (.ctorInfo v) = .ctor := by rfl
+
+theorem classifyDecl_rec (env : Environment) (v : RecursorVal) :
+    classifyDecl env (.recInfo v) = .recr := by rfl
+
+theorem classifyDecl_quot (env : Environment) (v : QuotVal) :
+    classifyDecl env (.quotInfo v) = .quot := by rfl
+
+theorem classifyDecl_defn_inst (env : Environment) (v : DefinitionVal)
+    (h : Lean.Meta.isInstanceCore env v.name = true) :
+    classifyDecl env (.defnInfo v) = .inst := by
+  simp [classifyDecl, ConstantInfo.name, ConstantInfo.toConstantVal, h]
+
+theorem classifyDecl_defn_nonInst (env : Environment) (v : DefinitionVal)
+    (h : Lean.Meta.isInstanceCore env v.name = false) :
+    classifyDecl env (.defnInfo v) = .defn := by
+  simp [classifyDecl, ConstantInfo.name, ConstantInfo.toConstantVal, h]
+
 /-! ## Filter.isExcludedName -/
 
 theorem isExcludedName_anonymous : isExcludedName .anonymous = false := by native_decide
@@ -106,6 +136,18 @@ theorem isExcludedName_eq_def :
     isExcludedName (.str .anonymous "eq_def") = true := by native_decide
 theorem isExcludedName_match_1 :
     isExcludedName (.str .anonymous "match_1") = true := by native_decide
+
+/-! ## Filter.isExcludedDecl -/
+
+theorem isExcludedDecl_of_isExcludedName (env : Environment) (name : Name)
+    (h : isExcludedName name = true) :
+    isExcludedDecl env name = true := by
+  simp [isExcludedDecl, h]
+
+theorem isExcludedDecl_of_isAuxRecursor (env : Environment) (name : Name)
+    (h : isAuxRecursor env name = true) :
+    isExcludedDecl env name = true := by
+  simp [isExcludedDecl, h]
 
 /-! ## Filter.matchesGlob -/
 
