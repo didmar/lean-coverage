@@ -194,12 +194,43 @@ private unsafe def testMultiExeProject : IO Bool := do
 
   return ok
 
+/-- Tests for Issue #5: `native_decide` proofs must be classified as `.trusted`
+    (not `.axiomatic`) under `--strict`. -/
+private unsafe def testTrustedStatus : IO Bool := do
+  IO.println "Running: testTrustedStatus (Issue #5)"
+  let projDir ← buildFixture "trusted_status" [
+    (`TrustedTest,
+      "axiom userAx : True\n" ++
+      "theorem t_pure : 1 + 1 = 2 := rfl\n" ++
+      "theorem t_native : (List.range 5).length = 5 := by native_decide\n" ++
+      "theorem t_userAx : True := userAx\n")
+  ]
+  let mut ok := true
+
+  let res ← analyzeProject { projectDir := projDir, strict := true }
+  let decls := res.modules.foldl (init := #[]) (· ++ ·.declarations)
+  let findStatus (n : Name) := (decls.find? (·.name == n)).map (·.status)
+
+  ok := (← assertTrue "t_pure is .proven under --strict"
+    (findStatus `t_pure == some .proven) s!"got {repr (findStatus `t_pure)}") && ok
+  ok := (← assertTrue "t_native (native_decide) is .trusted under --strict"
+    (findStatus `t_native == some .trusted) s!"got {repr (findStatus `t_native)}") && ok
+  ok := (← assertTrue "t_userAx (user axiom) is .axiomatic under --strict"
+    (findStatus `t_userAx == some .axiomatic) s!"got {repr (findStatus `t_userAx)}") && ok
+
+  let summary := Report.computeSummary res
+  ok := (← assertTrue "summary.trusted == 1 under --strict"
+    (summary.trusted == 1) s!"got trusted={summary.trusted}, axiomatic={summary.axiomatic}") && ok
+
+  return ok
+
 unsafe def main : IO UInt32 := do
   let mut ok := true
   ok := (← testEnvExtensionsLoaded) && ok
   ok := (← testExcludedTheoremsDoNotCoverDefs) && ok
   ok := (← testMinCoverageValidation) && ok
   ok := (← testMultiExeProject) && ok
+  ok := (← testTrustedStatus) && ok
   if ok then
     IO.println "\nAll integration tests passed."
     return 0

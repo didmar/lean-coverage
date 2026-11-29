@@ -89,7 +89,7 @@ unsafe def leanCoverageCmd : Cmd := `[Cli|
     format : String;             "Output format: terminal, json, or oneline (default: terminal)"
     "min-coverage" : String;     "Minimum coverage threshold (0.0-1.0), exit code 1 if below"
     "include" : String;          "Include extra declaration types: defs,instances,opaques (comma-separated)"
-    strict;                      "Classify declarations depending on non-standard user axioms as axiomatic (by default they count as proven)"
+    strict;                      "Classify declarations depending on native_decide as trusted and user axioms as axiomatic (by default they count as proven)"
     module : String;             "Only analyze modules matching glob patterns (comma-separated)"
     "exclude-module" : String;   "Exclude modules matching glob patterns (comma-separated)"
     project : String;            "Path to target project directory (default: current directory)"

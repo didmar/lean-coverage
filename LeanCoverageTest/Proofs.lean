@@ -17,6 +17,16 @@ theorem isStandardAxiom_quotSound : isStandardAxiom ``Quot.sound = true := by de
 
 theorem isStandardAxiom_sorryAx_false : isStandardAxiom ``sorryAx = false := by decide
 
+/-! ## Analysis.isTrustCompilerAxiom -/
+
+theorem isTrustCompilerAxiom_trustCompiler : isTrustCompilerAxiom ``Lean.trustCompiler = true := by decide
+
+theorem isTrustCompilerAxiom_ofReduceBool : isTrustCompilerAxiom ``Lean.ofReduceBool = true := by decide
+
+theorem isTrustCompilerAxiom_ofReduceNat : isTrustCompilerAxiom ``Lean.ofReduceNat = true := by decide
+
+theorem isTrustCompilerAxiom_propext_false : isTrustCompilerAxiom ``propext = false := by decide
+
 /-! ## Analysis.determineStatus -/
 
 theorem determineStatus_hasSorry (config : Config) (axiomList : Array Name)
@@ -34,12 +44,21 @@ theorem determineStatus_allStandard (config : Config) (axiomList : Array Name)
     determineStatus config axiomList = .proven := by
   simp [determineStatus, hNoSorry, hAllStd]
 
+theorem determineStatus_trusted (config : Config) (axiomList : Array Name)
+    (hNoSorry : axiomList.any (· == ``sorryAx) = false)
+    (hNonStd : (axiomList.filter (!isStandardAxiom ·)).isEmpty = false)
+    (hStrict : config.strict = true)
+    (hAllTrust : (axiomList.filter (!isStandardAxiom ·)).all isTrustCompilerAxiom = true) :
+    determineStatus config axiomList = .trusted := by
+  simp [determineStatus, hNoSorry, hNonStd, hStrict, hAllTrust]
+
 theorem determineStatus_axiomatic (config : Config) (axiomList : Array Name)
     (hNoSorry : axiomList.any (· == ``sorryAx) = false)
     (hNonStd : (axiomList.filter (!isStandardAxiom ·)).isEmpty = false)
-    (hStrict : config.strict = true) :
+    (hStrict : config.strict = true)
+    (hNotAllTrust : (axiomList.filter (!isStandardAxiom ·)).all isTrustCompilerAxiom = false) :
     determineStatus config axiomList = .axiomatic := by
-  simp [determineStatus, hNoSorry, hNonStd, hStrict]
+  simp [determineStatus, hNoSorry, hNonStd, hStrict, hNotAllTrust]
 
 /-! ## Analysis.shouldAnalyze -/
 

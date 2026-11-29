@@ -10,6 +10,10 @@ open Lean
 def isStandardAxiom (name : Name) : Bool :=
   name == ``propext || name == ``Classical.choice || name == ``Quot.sound
 
+/-- Check if an axiom name is a compiler-trust axiom (introduced by `native_decide`). -/
+def isTrustCompilerAxiom (name : Name) : Bool :=
+  name == ``Lean.trustCompiler || name == ``Lean.ofReduceBool || name == ``Lean.ofReduceNat
+
 /-- Get the transitive axiom closure for a constant. -/
 def getAxioms (env : Environment) (name : Name) : Array Name :=
   ((CollectAxioms.collect name).run env |>.run {}).2.axioms
@@ -38,7 +42,9 @@ def determineStatus (config : Config) (axiomList : Array Name) : VerificationSta
   else
     let nonStandard := axiomList.filter (!isStandardAxiom ·)
     if nonStandard.isEmpty then .proven
-    else if config.strict then .axiomatic else .proven
+    else if !config.strict then .proven
+    else if nonStandard.all isTrustCompilerAxiom then .trusted
+    else .axiomatic
 
 /-- Check if a declaration kind should be analyzed. -/
 def shouldAnalyze (config : Config) (kind : DeclKind) : Bool :=

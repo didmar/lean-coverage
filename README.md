@@ -218,7 +218,7 @@ Badges update within ~5 minutes of a push to `main` (shields.io caching).
 | `--format <terminal\|json\|oneline>` | Output format (default: terminal) |
 | `--min-coverage <0.0-1.0>` | Minimum coverage threshold; exit 1 if below |
 | `--include <defs,instances,opaques>` | Count additional declaration types beyond theorems |
-| `--strict` | Classify declarations depending on non-standard user axioms as `axiomatic` (by default they count as proven) |
+| `--strict` | Classify `native_decide` declarations as `trusted` and user-axiom declarations as `axiomatic` (by default they count as proven) |
 | `--module <pattern>` | Only analyze modules matching glob patterns (comma-separated) |
 | `--exclude-module <pattern>` | Exclude modules matching glob patterns |
 | `--project <path>` | Path to target project (default: current directory) |
@@ -231,7 +231,7 @@ Badges update within ~5 minutes of a push to `main` (shields.io caching).
 2. Iterates all constants, filtering to project-local declarations only (excludes stdlib, Mathlib, dependencies)
 3. Filters out compiler-generated internals (eliminators, match lemmas, etc.)
 4. For each analyzed declaration, computes the transitive axiom closure via `collectAxioms`
-5. Classifies each declaration as **proven** or **sorry** (depends on `sorryAx`). With `--strict`, declarations depending on user-declared axioms are classified as **axiomatic** instead of proven
+5. Classifies each declaration as **proven** or **sorry** (depends on `sorryAx`). With `--strict`, declarations depending on `native_decide` (`Lean.trustCompiler` / `Lean.ofReduceBool` / `Lean.ofReduceNat`) are classified as **trusted**, and those depending on user-declared axioms are classified as **axiomatic** instead of proven
 6. Aggregates results by module and outputs the report
 
 The standard axioms (`propext`, `Classical.choice`, `Quot.sound`) are filtered out as declarations and do not affect the verification status of declarations that depend on them.
