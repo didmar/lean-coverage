@@ -99,10 +99,36 @@ private unsafe def testExcludedTheoremsDoNotCoverDefs : IO Bool := do
 
   return ok
 
+/-- Tests for Issue #3: invalid or out-of-range `--min-coverage` values must fail with
+    a non-zero exit code instead of silently passing or misbehaving. -/
+private unsafe def testMinCoverageValidation : IO Bool := do
+  IO.println "Running: testMinCoverageValidation (Issue #3)"
+  let mut ok := true
+
+  -- Unparseable values must return non-zero (currently silently return 0)
+  for bad in ["80%", "abc", ".8", "-0.5", ""] do
+    let code ← leanCoverageCmd.validate ["--min-coverage", bad, "--format", "oneline"]
+    ok := (← assertTrue s!"--min-coverage {repr bad} fails with exit code 2"
+      (code == 2) s!"got exit code {code}") && ok
+
+  -- Out-of-range values (> 1.0) must fail with exit code 2 (not exit 1 as threshold miss)
+  for bad in ["80", "1.5"] do
+    let code ← leanCoverageCmd.validate ["--min-coverage", bad, "--format", "oneline"]
+    ok := (← assertTrue s!"--min-coverage {repr bad} fails with exit code 2 (out of range)"
+      (code == 2) s!"got exit code {code}") && ok
+
+  -- Valid value 1.0 succeeds when coverage is 100%
+  let goodCode ← leanCoverageCmd.validate ["--min-coverage", "1.0", "--format", "oneline"]
+  ok := (← assertTrue "--min-coverage 1.0 passes with exit code 0"
+    (goodCode == 0) s!"got exit code {goodCode}") && ok
+
+  return ok
+
 unsafe def main : IO UInt32 := do
   let mut ok := true
   ok := (← testEnvExtensionsLoaded) && ok
   ok := (← testExcludedTheoremsDoNotCoverDefs) && ok
+  ok := (← testMinCoverageValidation) && ok
   if ok then
     IO.println "\nAll integration tests passed."
     return 0

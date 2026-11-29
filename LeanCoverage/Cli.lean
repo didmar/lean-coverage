@@ -20,16 +20,24 @@ private def parseFloat? (s : String) : Option Float :=
     return Float.ofNat w + Float.ofNat f / pow10 frac.length
   | _ => none
 
-private def parseConfig (p : Parsed) : Config :=
+private def parseConfig (p : Parsed) : Except String Config := do
   let format := if p.hasFlag "format" then
     match (p.flag! "format").as! String with
     | "json"    => OutputFormat.json
     | "oneline" => OutputFormat.oneline
     | _         => OutputFormat.terminal
   else OutputFormat.terminal
-  let minCoverage := if p.hasFlag "min-coverage" then
-    parseFloat? ((p.flag! "min-coverage").as! String)
-  else none
+  let minCoverage ← if p.hasFlag "min-coverage" then
+    let raw := (p.flag! "min-coverage").as! String
+    match parseFloat? raw with
+    | some v =>
+      if v.isFinite && 0.0 <= v && v <= 1.0 then
+        pure (some v)
+      else
+        throw s!"Invalid --min-coverage value '{raw}': expected a number between 0.0 and 1.0"
+    | none =>
+      throw s!"Invalid --min-coverage value '{raw}': expected a number between 0.0 and 1.0"
+  else pure none
   let (inclDefs, inclInst, inclOpaq) := if p.hasFlag "include" then
     let vals := ((p.flag! "include").as! String).splitOn ","
     (vals.elem "defs", vals.elem "instances", vals.elem "opaques")
@@ -43,7 +51,7 @@ private def parseConfig (p : Parsed) : Config :=
   let projectDir := if p.hasFlag "project" then
     (p.flag! "project").as! String
   else "."
-  {
+  return {
     format           := format
     minCoverage      := minCoverage
     includeDefs      := inclDefs
@@ -56,7 +64,11 @@ private def parseConfig (p : Parsed) : Config :=
   }
 
 unsafe def runLeanCoverage (p : Parsed) : IO UInt32 := do
-  let config := parseConfig p
+  let config ← match parseConfig p with
+    | .ok cfg => pure cfg
+    | .error msg =>
+      IO.eprintln s!"Error: {msg}"
+      return 2
   let result ← Analysis.analyzeProject config
   let summary := Report.computeSummary result
   Report.printReport config result summary
