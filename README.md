@@ -149,7 +149,7 @@ jobs:
 
       - name: Run lean-coverage
         run: |
-          OUTPUT=$(lake exe lean-coverage --format json --include defs)
+          OUTPUT=$(lake exe lean-coverage --format json)
           PROOF=$(echo "$OUTPUT" | jq -r '.summary.coverage')
           DEF=$(echo "$OUTPUT" | jq -r '.summary.defCoverage')
           echo "PROOF_COV=$PROOF" >> "$GITHUB_ENV"
@@ -200,7 +200,7 @@ jobs:
           color: ${{ env.DEF_COLOR }}
 ```
 
-Replace `<YOUR_GIST_ID>` with the hex ID from your gist URL. Remove `--include defs` if you only want the proof coverage badge.
+Replace `<YOUR_GIST_ID>` with the hex ID from your gist URL. You can drop the second badge step if you only want the proof coverage badge.
 
 5. **Add badges to your README**:
 
