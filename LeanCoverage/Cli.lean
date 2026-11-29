@@ -1,6 +1,7 @@
 import LeanCoverage.Types
 import LeanCoverage.Analysis
 import LeanCoverage.Report
+import LeanCoverage.Toolchain
 
 namespace LeanCoverage
 
@@ -131,6 +132,8 @@ unsafe def runCli (args : List String) : IO UInt32 := do
     IO.println versionStr
     return 0
   | .ok (.run config) =>
+    if let some code ← Toolchain.dispatchIfNeeded config.projectDir args then
+      return code
     let result ← Analysis.analyzeProject config
     let summary := Report.computeSummary result
     Report.printReport config result summary

@@ -501,6 +501,88 @@ private unsafe def testStaleOleanIgnored : IO Bool := do
 
   return ok
 
+/-- Tests for multi-version support: running the v4.25.0 `lean-coverage` binary against
+    a project compiled with another Lean toolchain (e.g. v4.36.0) must automatically
+    dispatch to a toolchain-matched cached runner and output clean JSON. -/
+private unsafe def testCrossToolchainProject : IO Bool := do
+  IO.println "Running: testCrossToolchainProject (Multi-version)"
+  -- Pick another installed toolchain different from Lean.versionString
+  let elanOut ← IO.Process.output { cmd := "elan", args := #["toolchain", "list"] }
+  if elanOut.exitCode != 0 then
+    IO.println "  SKIP: elan not available"
+    return true
+  let otherToolchain? := (elanOut.stdout.splitOn "\n").find? fun line =>
+    let tc := (line.splitOn " ").headD ""
+    !tc.isEmpty && !(tc.endsWith Lean.versionString) && !(tc.endsWith s!"v{Lean.versionString}")
+  let some otherTc := otherToolchain?
+    | do
+      IO.println "  SKIP: no alternate elan toolchain installed"
+      return true
+  let otherTc := (otherTc.splitOn " ").headD otherTc
+
+  -- Build a fixture using the alternate toolchain
+  let root : System.FilePath := "/tmp/opencode/lean-coverage-test/cross_toolchain"
+  let buildDir := root / ".lake" / "build" / "lib" / "lean"
+  let srcDir := root / "src"
+  if ← root.pathExists then IO.FS.removeDirAll root
+  IO.FS.createDirAll buildDir
+  IO.FS.createDirAll srcDir
+  IO.FS.writeFile (root / "lean-toolchain") (otherTc ++ "\n")
+  let srcFile := srcDir / "CrossMod.lean"
+  let oleanFile := buildDir / "CrossMod.olean"
+  IO.FS.writeFile srcFile (
+    "def helper (n : Nat) : Nat := n + 1\n" ++
+    "def unusedHelper (n : Nat) : Nat := n + 2\n" ++
+    "theorem helper_zero : helper 0 = 1 := rfl\n" ++
+    "theorem native_ok : (List.range 4).length = 4 := by native_decide\n" ++
+    "theorem todo_thm : 1 = 2 := by sorry\n"
+  )
+  let cleanPath := match ← IO.getEnv "PATH" with
+    | some p => some (":".intercalate ((p.splitOn ":").filter fun e => (e.splitOn ".elan/toolchains").length == 1))
+    | none => none
+  let cleanLd := match ← IO.getEnv "LD_LIBRARY_PATH" with
+    | some p => some (":".intercalate ((p.splitOn ":").filter fun e => (e.splitOn ".elan/toolchains").length == 1))
+    | none => none
+  let cleanEnv : Array (String × Option String) := #[
+    ("PATH", cleanPath), ("LD_LIBRARY_PATH", cleanLd),
+    ("ELAN_TOOLCHAIN", none), ("LAKE", none), ("LAKE_HOME", none), ("LAKE_CACHE_DIR", none),
+    ("LEAN", none), ("LEAN_SYSROOT", none), ("LEAN_AR", none),
+    ("LEAN_PATH", none), ("LEAN_SRC_PATH", none), ("LEAN_GITHASH", none)
+  ]
+  let compileOut ← IO.Process.output {
+    cmd := "elan"
+    args := #["run", otherTc, "lean", "-R", srcDir.toString, "-o", oleanFile.toString, srcFile.toString]
+    env := cleanEnv
+  }
+  if compileOut.exitCode != 0 then
+    throw <| IO.userError s!"Failed to compile cross-toolchain fixture with {otherTc}:\n{compileOut.stdout}\n{compileOut.stderr}"
+
+  let mut ok := true
+  let out ← IO.Process.output {
+    cmd := ".lake/build/bin/lean-coverage"
+    args := #["--project", root.toString, "--format", "json", "--strict"]
+  }
+  ok := (← assertTrue s!"CLI succeeds on {otherTc} project"
+    (out.exitCode == 0) s!"exitCode={out.exitCode}, stderr={out.stderr}") && ok
+  match Lean.Json.parse out.stdout with
+  | .error e =>
+    ok := (← assertTrue "stdout is valid JSON (no build output pollution)" false s!"parse error: {e}\nstdout:\n{out.stdout}") && ok
+  | .ok json =>
+    let summary := json.getObjValD "summary"
+    let proven := summary.getObjValAs? Nat "proven" |>.toOption
+    let sry := summary.getObjValAs? Nat "sorry" |>.toOption
+    let trusted := summary.getObjValAs? Nat "trusted" |>.toOption
+    let defCov := summary.getObjValAs? Nat "defCovCovered" |>.toOption
+    let defTot := summary.getObjValAs? Nat "defCovTotal" |>.toOption
+    ok := (← assertTrue s!"cross-toolchain report has proven=1, sorry=1, trusted=1"
+      (proven == some 1 && sry == some 1 && trusted == some 1)
+      s!"got proven={repr proven}, sorry={repr sry}, trusted={repr trusted}") && ok
+    ok := (← assertTrue "cross-toolchain report has defCoverage 1/2"
+      (defCov == some 1 && defTot == some 2)
+      s!"got {repr defCov}/{repr defTot}") && ok
+
+  return ok
+
 unsafe def main : IO UInt32 := do
   let mut ok := true
   ok := (← testEnvExtensionsLoaded) && ok
@@ -517,6 +599,7 @@ unsafe def main : IO UInt32 := do
   ok := (← testAxiomCachingPerfAndExactness) && ok
   ok := (← testAuxRecursorSubDeclsExcluded) && ok
   ok := (← testStaleOleanIgnored) && ok
+  ok := (← testCrossToolchainProject) && ok
   if ok then
     IO.println "\nAll integration tests passed."
     return 0

@@ -56,11 +56,13 @@ lake update
 lake exe lean-coverage
 ```
 
-Or point at a project directory:
+Or point at any Lean 4 project directory (even one using a different `lean-toolchain` — `lean-coverage` automatically builds and caches a matching runner via `elan`):
 
 ```bash
 lake exe lean-coverage --project /path/to/my-lean-project
 ```
+
+`lean-coverage` has zero external Lake dependencies, so it can also be required directly from projects on other Lean 4 versions (tested across Lean 4.25–4.36).
 
 ## Output formats
 

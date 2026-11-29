@@ -1,0 +1,156 @@
+import Lean
+
+namespace LeanCoverage.Toolchain
+
+private def trimStr (s : String) : String :=
+  let cs := s.toList.dropWhile Char.isWhitespace
+  let cs := cs.reverse.dropWhile Char.isWhitespace |>.reverse
+  cs.foldl String.push ""
+
+/-- Extract the bare version string (e.g. `"4.36.0"`) from a `lean-toolchain`
+    specification (e.g. `"leanprover/lean4:v4.36.0"`). -/
+def extractVersion (tc : String) : String :=
+  let tc := trimStr tc
+  let afterColon :=
+    match (tc.splitOn ":").reverse with
+    | last :: _ => last
+    | [] => tc
+  match afterColon.toList with
+  | 'v' :: rest => rest.foldl String.push ""
+  | _ => afterColon
+
+private def sanitizeToolchain (tc : String) : String :=
+  (tc.toList.map fun c =>
+    if c.isAlphanum || c == '-' || c == '_' || c == '.' then c else '_').foldl String.push ""
+
+private def isSourceRoot (dir : System.FilePath) : IO Bool := do
+  return (← (dir / "LeanCoverage.lean").pathExists) &&
+         (← (dir / "Main.lean").pathExists) &&
+         (← (dir / "lakefile.lean").pathExists)
+
+private def findSourceRoot : IO (Option System.FilePath) := do
+  if let some home ← IO.getEnv "LEAN_COVERAGE_HOME" then
+    let p : System.FilePath := home
+    if ← isSourceRoot p then return some p
+  -- Walk ancestors of the running binary (e.g. <repo>/.lake/build/bin/lean-coverage)
+  let mut cur := (← IO.appPath)
+  for _ in [:6] do
+    match cur.parent with
+    | some p =>
+      if ← isSourceRoot p then return some p
+      cur := p
+    | none => break
+  let cwd ← IO.currentDir
+  if ← isSourceRoot cwd then return some cwd
+  return none
+
+private def getCacheBase : IO System.FilePath := do
+  if let some xdg ← IO.getEnv "XDG_CACHE_HOME" then
+    if !xdg.isEmpty then return xdg
+  if let some home ← IO.getEnv "HOME" then
+    if !home.isEmpty then return (System.FilePath.mk home) / ".cache"
+  return "/tmp/lean-coverage-cache"
+
+private def stripElanToolchains (val : String) : String :=
+  ":".intercalate <| (val.splitOn ":").filter fun entry =>
+    (entry.splitOn ".elan/toolchains").length == 1
+
+/-- Build an environment overlay that clears toolchain-specific variables set by
+    an outer `lake env` / `lake exe` invocation. -/
+private def cleanToolchainEnv : IO (Array (String × Option String)) := do
+  let cleanPath := (← IO.getEnv "PATH").map stripElanToolchains
+  let cleanLd := (← IO.getEnv "LD_LIBRARY_PATH").map stripElanToolchains
+  let cleanDyld := (← IO.getEnv "DYLD_LIBRARY_PATH").map stripElanToolchains
+  return #[
+    ("PATH", cleanPath),
+    ("LD_LIBRARY_PATH", cleanLd),
+    ("DYLD_LIBRARY_PATH", cleanDyld),
+    ("ELAN_TOOLCHAIN", none),
+    ("LAKE", none),
+    ("LAKE_HOME", none),
+    ("LAKE_CACHE_DIR", none),
+    ("LEAN", none),
+    ("LEAN_SYSROOT", none),
+    ("LEAN_AR", none),
+    ("LEAN_PATH", none),
+    ("LEAN_SRC_PATH", none),
+    ("LEAN_GITHASH", none)
+  ]
+
+private def writeIfChanged (dst : System.FilePath) (content : String) : IO Bool := do
+  if ← dst.pathExists then
+    let prev ← IO.FS.readFile dst
+    if prev == content then return false
+  if let some p := dst.parent then
+    IO.FS.createDirAll p
+  IO.FS.writeFile dst content
+  return true
+
+private def syncFileIfChanged (src dst : System.FilePath) : IO Bool := do
+  let content ← IO.FS.readFile src
+  writeIfChanged dst content
+
+private def syncSources (srcRoot cacheDir : System.FilePath) (targetTc : String) : IO Bool := do
+  IO.FS.createDirAll (cacheDir / "LeanCoverage")
+  let mut changed := false
+  changed := (← writeIfChanged (cacheDir / "lean-toolchain") (targetTc ++ "\n")) || changed
+  changed := (← syncFileIfChanged (srcRoot / "lakefile.lean") (cacheDir / "lakefile.lean")) || changed
+  changed := (← syncFileIfChanged (srcRoot / "LeanCoverage.lean") (cacheDir / "LeanCoverage.lean")) || changed
+  changed := (← syncFileIfChanged (srcRoot / "Main.lean") (cacheDir / "Main.lean")) || changed
+  let mut expectedFiles : Array String := #[]
+  for entry in ← (srcRoot / "LeanCoverage").readDir do
+    if entry.fileName.endsWith ".lean" then
+      expectedFiles := expectedFiles.push entry.fileName
+      let c ← syncFileIfChanged entry.path (cacheDir / "LeanCoverage" / entry.fileName)
+      changed := c || changed
+  -- Remove stale copied source files if any were deleted from srcRoot
+  for entry in ← (cacheDir / "LeanCoverage").readDir do
+    if entry.fileName.endsWith ".lean" && !expectedFiles.contains entry.fileName then
+      IO.FS.removeFile entry.path
+      changed := true
+  return changed
+
+/-- If `projectDir/lean-toolchain` specifies a different Lean version than this binary,
+    build (and cache) a toolchain-matched `lean-coverage` binary via `elan` + `lake`
+    and delegate execution to it. Returns `none` when no dispatch is needed. -/
+def dispatchIfNeeded (projectDir : System.FilePath) (args : List String) : IO (Option UInt32) := do
+  if (← IO.getEnv "LEAN_COVERAGE_NO_DISPATCH") == some "1" then
+    return none
+  let tcFile := projectDir / "lean-toolchain"
+  if !(← tcFile.pathExists) then
+    return none
+  let targetTc := trimStr (← IO.FS.readFile tcFile)
+  if targetTc.isEmpty then
+    return none
+  if extractVersion targetTc == Lean.versionString then
+    return none
+  let some srcRoot ← findSourceRoot
+    | do
+      IO.eprintln s!"Error: Target project uses toolchain '{targetTc}', but lean-coverage was built with Lean {Lean.versionString}."
+      IO.eprintln "Set LEAN_COVERAGE_HOME to the lean-coverage source directory, or add lean-coverage as a Lake dependency."
+      return some 2
+  let cacheDir := (← getCacheBase) / "lean-coverage" / sanitizeToolchain targetTc
+  let changed ← syncSources srcRoot cacheDir targetTc
+  let cachedBin := cacheDir / ".lake" / "build" / "bin" / "lean-coverage"
+  let cleanEnv ← cleanToolchainEnv
+  if changed || !(← cachedBin.pathExists) then
+    IO.eprintln s!"lean-coverage: building cached runner for toolchain {targetTc}..."
+    let buildOut ← IO.Process.output {
+      cmd := "elan"
+      args := #["run", targetTc, "lake", "build", "lean-coverage"]
+      cwd := some cacheDir
+      env := cleanEnv
+    }
+    if buildOut.exitCode != 0 then
+      IO.eprintln s!"Error: Failed to build lean-coverage for toolchain '{targetTc}':"
+      if !buildOut.stdout.isEmpty then IO.eprintln buildOut.stdout
+      if !buildOut.stderr.isEmpty then IO.eprintln buildOut.stderr
+      return some 2
+  let child ← IO.Process.spawn {
+    cmd := "elan"
+    args := #["run", targetTc, cachedBin.toString] ++ args.toArray
+    env := cleanEnv.push ("LEAN_COVERAGE_NO_DISPATCH", some "1")
+  }
+  return some (← child.wait)
+
+end LeanCoverage.Toolchain

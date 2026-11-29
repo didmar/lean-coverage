@@ -1,6 +1,7 @@
 import LeanCoverage.Analysis
 import LeanCoverage.Filter
 import LeanCoverage.Report
+import LeanCoverage.Toolchain
 
 namespace LeanCoverageTest.Proofs
 
@@ -152,5 +153,16 @@ theorem label_nonempty (k : DeclKind) : k.label ≠ "" := by
 theorem defCoverage_empty (p v : String) :
     (AnalysisResult.defCoverage { projectName := p, leanVersion := v, modules := #[] }) = 1.0 := by
   rfl
+
+/-! ## Toolchain.extractVersion -/
+
+theorem extractVersion_standard :
+    Toolchain.extractVersion "leanprover/lean4:v4.36.0\n" = "4.36.0" := by native_decide
+
+theorem extractVersion_bare :
+    Toolchain.extractVersion "4.25.0" = "4.25.0" := by native_decide
+
+theorem extractVersion_vPrefix :
+    Toolchain.extractVersion "v4.25.0-rc1" = "4.25.0-rc1" := by native_decide
 
 end LeanCoverageTest.Proofs
