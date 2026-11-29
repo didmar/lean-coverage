@@ -184,19 +184,43 @@ private def discoverPackagePaths (projectDir : System.FilePath) : IO (List Syste
           paths := libDir :: paths
   return paths
 
-/-- Discover project module names by scanning .olean files in the build dir. -/
+/-- Collect relative `.lean` source file paths under `projectDir`, skipping `.lake`,
+    `.git`, and `build` directories. -/
+private partial def collectLeanSources (dir : System.FilePath) (prefix_ : String := "")
+    : IO (Array String) := do
+  let mut result := #[]
+  for entry in ← dir.readDir do
+    let name := entry.fileName
+    if name == ".lake" || name == ".git" || name == "build" then
+      continue
+    let rel := if prefix_.isEmpty then name else s!"{prefix_}/{name}"
+    if ← entry.path.isDir then
+      result := result ++ (← collectLeanSources entry.path rel)
+    else if name.endsWith ".lean" && rel != "lakefile.lean" then
+      result := result.push rel
+  return result
+
+/-- Discover project module names by scanning .olean files in the build dir,
+    filtering out stale `.olean` files whose `.lean` source no longer exists. -/
 def discoverProjectModules (projectDir : System.FilePath) : IO (Array Name) := do
   let buildDir ← resolveBuildDir projectDir
   let allFiles ← walkDir buildDir
+  let leanSources ← collectLeanSources projectDir
+  let hasSource (relPath : String) : Bool :=
+    if leanSources.isEmpty then true
+    else
+      let target := relPath ++ ".lean"
+      leanSources.any fun src => src == target || src.endsWith ("/" ++ target)
   let buildDirStr := buildDir.toString
   let mut modules := #[]
   for file in allFiles do
     let path := file.toString
     if path.endsWith ".olean" then
       -- Strip build dir prefix and .olean suffix, convert / to .
-      let relPath := path.drop (buildDirStr.length + 1) |>.dropRight 6
-      let modName := pathToModuleName (relPath.replace "\\" "/")
-      modules := modules.push modName
+      let relPath := (path.drop (buildDirStr.length + 1) |>.dropRight 6).replace "\\" "/"
+      if hasSource relPath then
+        let modName := pathToModuleName relPath
+        modules := modules.push modName
   return modules
 
 /-- Import modules into non-conflicting environment batches, splitting only if

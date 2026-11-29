@@ -473,6 +473,34 @@ private unsafe def testAuxRecursorSubDeclsExcluded : IO Bool := do
 
   return ok
 
+/-- Tests for Issue #18: stale `.olean` files whose `.lean` source file was deleted
+    must not be discovered or analyzed. -/
+private unsafe def testStaleOleanIgnored : IO Bool := do
+  IO.println "Running: testStaleOleanIgnored (Issue #18)"
+  let projDir ← buildFixture "stale_olean" [
+    (`ActiveMod, "def activeFn (n : Nat) : Nat := n + 1\ntheorem active_ok : activeFn 0 = 1 := rfl\n"),
+    (`DeletedMod, "def ghostFn (n : Nat) : Nat := n\ntheorem ghost_sorry : ghostFn 0 = 1 := by sorry\n")
+  ]
+  -- Simulate deleting DeletedMod.lean without cleaning .lake/build
+  IO.FS.removeFile (projDir / "src" / "DeletedMod.lean")
+
+  let mut ok := true
+  let res ← analyzeProject { projectDir := projDir }
+  let modNames := res.modules.map (·.moduleName)
+  let summary := Report.computeSummary res
+
+  ok := (← assertTrue "deleted module `DeletedMod` is not included in results"
+    (!modNames.contains `DeletedMod && modNames.contains `ActiveMod)
+    s!"got modules={repr modNames}") && ok
+  ok := (← assertTrue "stale sorry theorem is not counted (1/1 proven, 0 sorry)"
+    (summary.totalDeclarations == 1 && summary.proven == 1 && summary.sorryCount == 0)
+    s!"got total={summary.totalDeclarations}, proven={summary.proven}, sorry={summary.sorryCount}") && ok
+  ok := (← assertTrue "stale def is not counted in definition coverage (1/1)"
+    (res.defCovTotal == 1 && res.defCovCovered == 1)
+    s!"got {res.defCovCovered}/{res.defCovTotal}") && ok
+
+  return ok
+
 unsafe def main : IO UInt32 := do
   let mut ok := true
   ok := (← testEnvExtensionsLoaded) && ok
@@ -488,6 +516,7 @@ unsafe def main : IO UInt32 := do
   ok := (← testBareAxiomStatus) && ok
   ok := (← testAxiomCachingPerfAndExactness) && ok
   ok := (← testAuxRecursorSubDeclsExcluded) && ok
+  ok := (← testStaleOleanIgnored) && ok
   if ok then
     IO.println "\nAll integration tests passed."
     return 0
