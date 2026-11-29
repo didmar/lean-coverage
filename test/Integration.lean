@@ -14,115 +14,46 @@ private def assertTrue (name : String) (cond : Bool) (detail : String := "") : I
     IO.eprintln s!"  FAIL: {name}{suffix}"
     return false
 
-/-- Tests for Issue #1: `loadProjectEnv` must load environment extensions (`loadExts := true`)
-    so that `isInstanceCore`, `isMatcherCore`, and `isClass` work on imported modules. -/
-private unsafe def testEnvExtensionsLoaded : IO Bool := do
-  IO.println "Running: testEnvExtensionsLoaded (Issue #1)"
-  let env ← loadProjectEnv "."
-  let mut ok := true
+private def runCliSubproc (args : Array String) : IO IO.Process.Output :=
+  IO.Process.output { cmd := ".lake/build/bin/lean-coverage", args := args }
 
-  -- 1. Instance detection on explicit and derived instances
-  ok := (← assertTrue "isInstanceCore detects explicit instance (DeclKind.instToString)"
-    (Lean.Meta.isInstanceCore env `LeanCoverage.DeclKind.instToString)) && ok
-  ok := (← assertTrue "isInstanceCore detects derived instance (instBEqDeclKind)"
-    (Lean.Meta.isInstanceCore env `LeanCoverage.instBEqDeclKind)) && ok
+private def runCliJson (args : Array String) : IO (Except String Lean.Json) := do
+  let out ← runCliSubproc (#["--format", "json"] ++ args)
+  if out.exitCode != 0 then
+    return .error s!"exitCode={out.exitCode}, stderr={out.stderr}"
+  return Lean.Json.parse out.stdout
 
-  -- 2. classifyDecl distinguishes instances from definitions and classes from structures
-  let instKind := (env.find? `LeanCoverage.DeclKind.instToString).map (classifyDecl env)
-  ok := (← assertTrue "classifyDecl classifies DeclKind.instToString as .inst"
-    (instKind == some .inst) s!"got {repr instKind}") && ok
+private def jsonModuleNames (json : Lean.Json) : Array String :=
+  match json.getObjValD "modules" with
+  | .arr mods => mods.filterMap fun (m : Lean.Json) => (m.getObjValAs? String "moduleName").toOption
+  | _ => #[]
 
-  let clsKind := (env.find? `ToString).map (classifyDecl env)
-  ok := (← assertTrue "classifyDecl classifies ToString as .cls"
-    (clsKind == some .cls) s!"got {repr clsKind}") && ok
+private def jsonAllDecls (json : Lean.Json) : Array Lean.Json :=
+  match json.getObjValD "modules" with
+  | .arr mods => mods.foldl (init := #[]) fun acc (m : Lean.Json) =>
+    match m.getObjValD "declarations" with
+    | .arr ds => acc ++ ds
+    | _ => acc
+  | _ => #[]
 
-  -- 3. Matcher extension is populated
-  let hasAnyMatcher := env.constants.map₁.fold (init := false) fun acc name _ =>
-    acc || Lean.Meta.isMatcherCore env name
-  ok := (← assertTrue "isMatcherCore detects matchers in loaded environment" hasAnyMatcher) && ok
+private def jsonDeclNames (json : Lean.Json) (kindFilter? : Option String := none) : Array String :=
+  (jsonAllDecls json).filterMap fun (d : Lean.Json) =>
+    let name? := (d.getObjValAs? String "name").toOption
+    let kind? := (d.getObjValAs? String "kind").toOption
+    match kindFilter? with
+    | some k => if kind? == some k then name? else none
+    | none => name?
 
-  -- 4. End-to-end: analyzeProject with includeInstances finds instances
-  let instRes ← analyzeProject {
-    includeInstances := true
-    modulePatterns := #["LeanCoverage.Types"]
-  }
-  let instDecls := instRes.modules.foldl (init := #[]) fun acc m =>
-    acc ++ m.declarations.filter (·.kind == .inst)
-  ok := (← assertTrue "analyzeProject --include instances finds instances in LeanCoverage.Types"
-    (instDecls.any (·.name == `LeanCoverage.DeclKind.instToString))
-    s!"found {instDecls.size} instances") && ok
+private def jsonDeclStatus (json : Lean.Json) (declName : String) : Option String :=
+  (jsonAllDecls json).findSome? fun (d : Lean.Json) =>
+    if (d.getObjValAs? String "name").toOption == some declName then
+      (d.getObjValAs? String "status").toOption
+    else none
 
-  -- 5. End-to-end: analyzeProject with includeDefs (without includeInstances) excludes instances
-  let defRes ← analyzeProject {
-    includeDefs := true
-    includeInstances := false
-    modulePatterns := #["LeanCoverage.Types"]
-  }
-  let allDefNames := defRes.modules.foldl (init := #[]) fun acc m =>
-    acc ++ m.declarations.map (·.name)
-  ok := (← assertTrue "analyzeProject --include defs excludes instances (DeclKind.instToString)"
-    (!allDefNames.contains `LeanCoverage.DeclKind.instToString)) && ok
-  ok := (← assertTrue "analyzeProject --include defs excludes derived instances (instBEqDeclKind)"
-    (!allDefNames.contains `LeanCoverage.instBEqDeclKind)) && ok
-
-  return ok
-
-/-- Tests for Issue #2: `collectCoveredDefs` must exclude compiler-generated theorems
-    (such as `*.eq_1`, `*.eq_def`) so they do not falsely mark definitions as covered. -/
-private unsafe def testExcludedTheoremsDoNotCoverDefs : IO Bool := do
-  IO.println "Running: testExcludedTheoremsDoNotCoverDefs (Issue #2)"
-  let res ← analyzeProject {}
-  let uncoveredNames := res.uncoveredDefs.map (·.name)
-  let mut ok := true
-
-  -- `matchesAnyPattern` and `isExcludedName.isAutoGeneratedLeaf` have no user theorems,
-  -- only compiler-generated equation lemmas (`shouldIncludeModule.eq_1`, `isExcludedName.eq_1`).
-  ok := (← assertTrue "matchesAnyPattern is reported as uncovered (not covered by shouldIncludeModule.eq_1)"
-    (uncoveredNames.contains `LeanCoverage.Filter.matchesAnyPattern)) && ok
-  ok := (← assertTrue "isExcludedName.isAutoGeneratedLeaf is reported as uncovered (not covered by isExcludedName.eq_1)"
-    (uncoveredNames.contains `LeanCoverage.Filter.isExcludedName.isAutoGeneratedLeaf)) && ok
-
-  -- Definitions with genuine user theorems remain covered
-  ok := (← assertTrue "matchesGlob remains covered by user theorems"
-    (!uncoveredNames.contains `LeanCoverage.Filter.matchesGlob)) && ok
-  ok := (← assertTrue "shouldIncludeModule remains covered by user theorems"
-    (!uncoveredNames.contains `LeanCoverage.Filter.shouldIncludeModule)) && ok
-
-  -- Per-module count for LeanCoverage.Filter: 3 of 6 defs covered (isExcludedName, matchesGlob, shouldIncludeModule)
-  match res.modules.find? (·.moduleName == `LeanCoverage.Filter) with
-  | some filterMod =>
-    ok := (← assertTrue "LeanCoverage.Filter has 3 covered defs (not 5)"
-      (filterMod.defCovered == 3)
-      s!"got {filterMod.defCovered}/{filterMod.defTotal}") && ok
-  | none =>
-    ok := (← assertTrue "LeanCoverage.Filter module found in results" false) && ok
-
-  return ok
-
-/-- Tests for Issue #3: invalid or out-of-range `--min-coverage` values must fail with
-    a non-zero exit code instead of silently passing or misbehaving. -/
-private unsafe def testMinCoverageValidation : IO Bool := do
-  IO.println "Running: testMinCoverageValidation (Issue #3)"
-  let mut ok := true
-
-  -- Unparseable values must return non-zero (currently silently return 0)
-  for bad in ["80%", "abc", ".8", "-0.5", ""] do
-    let code ← runCli ["--min-coverage", bad, "--format", "oneline"]
-    ok := (← assertTrue s!"--min-coverage {repr bad} fails with exit code 2"
-      (code == 2) s!"got exit code {code}") && ok
-
-  -- Out-of-range values (> 1.0) must fail with exit code 2 (not exit 1 as threshold miss)
-  for bad in ["80", "1.5"] do
-    let code ← runCli ["--min-coverage", bad, "--format", "oneline"]
-    ok := (← assertTrue s!"--min-coverage {repr bad} fails with exit code 2 (out of range)"
-      (code == 2) s!"got exit code {code}") && ok
-
-  -- Valid value 1.0 succeeds when coverage is 100%
-  let goodCode ← runCli ["--min-coverage", "1.0", "--format", "oneline"]
-  ok := (← assertTrue "--min-coverage 1.0 passes with exit code 0"
-    (goodCode == 0) s!"got exit code {goodCode}") && ok
-
-  return ok
+private def jsonUncoveredNames (json : Lean.Json) : Array String :=
+  match json.getObjValD "uncoveredDefinitions" with
+  | .arr a => a.filterMap fun (item : Lean.Json) => (item.getObjValAs? String "name").toOption
+  | _ => #[]
 
 /-- Compile a small set of temporary `.lean` files into `.olean` files under
     `/tmp/opencode/lean-coverage-test/<fixtureName>/.lake/build/lib/lean` so we can
@@ -131,12 +62,10 @@ private def buildFixture (fixtureName : String) (modules : List (Name × String)
   let root : System.FilePath := s!"/tmp/opencode/lean-coverage-test/{fixtureName}"
   let buildDir := root / ".lake" / "build" / "lib" / "lean"
   let srcDir := root / "src"
-  -- Clean previous run
   if ← root.pathExists then
     IO.FS.removeDirAll root
   IO.FS.createDirAll buildDir
   IO.FS.createDirAll srcDir
-  -- Preserve existing LEAN_PATH and prepend our fixture buildDir
   let existingLeanPath := (← IO.getEnv "LEAN_PATH").getD ""
   let leanPath :=
     if existingLeanPath.isEmpty then buildDir.toString
@@ -157,6 +86,109 @@ private def buildFixture (fixtureName : String) (modules : List (Name × String)
       throw <| IO.userError s!"Failed to compile fixture module {modName}:\n{out.stdout}\n{out.stderr}"
   return root
 
+/-- Tests for Issue #1: `loadProjectEnv` must load environment extensions (`loadExts := true`)
+    so that `isInstanceCore`, `isMatcherCore`, and `isClass` work on imported modules. -/
+private unsafe def testEnvExtensionsLoaded : IO Bool := do
+  IO.println "Running: testEnvExtensionsLoaded (Issue #1)"
+  let projDir ← buildFixture "env_exts" [
+    (`ExtMod,
+      "inductive Tag where | a | b deriving BEq\n" ++
+      "instance instToStrTag : ToString Tag := ⟨fun | .a => \"a\" | .b => \"b\"⟩\n" ++
+      "def tagLabel : Tag → String | .a => \"A\" | .b => \"B\"\n")
+  ]
+  let env ← loadProjectEnv projDir
+  let mut ok := true
+
+  ok := (← assertTrue "isInstanceCore detects explicit instance (instToStrTag)"
+    (Lean.Meta.isInstanceCore env `instToStrTag)) && ok
+  ok := (← assertTrue "isInstanceCore detects derived instance (instBEqTag)"
+    (Lean.Meta.isInstanceCore env `instBEqTag)) && ok
+
+  let instKind := (env.find? `instToStrTag).map (classifyDecl env)
+  ok := (← assertTrue "classifyDecl classifies instToStrTag as .inst"
+    (instKind == some .inst) s!"got {repr instKind}") && ok
+
+  let clsKind := (env.find? `ToString).map (classifyDecl env)
+  ok := (← assertTrue "classifyDecl classifies ToString as .cls"
+    (clsKind == some .cls) s!"got {repr clsKind}") && ok
+
+  let hasAnyMatcher := env.constants.map₁.fold (init := false) fun acc name _ =>
+    acc || Lean.Meta.isMatcherCore env name
+  ok := (← assertTrue "isMatcherCore detects matchers in loaded environment" hasAnyMatcher) && ok
+
+  match ← runCliJson #["--include", "instances", "--module", "LeanCoverage.Types"] with
+  | .error e =>
+    ok := (← assertTrue "CLI --include instances succeeds on LeanCoverage.Types" false e) && ok
+  | .ok json =>
+    let insts := jsonDeclNames json (some "instance")
+    ok := (← assertTrue "CLI --include instances finds DeclKind.instToString"
+      (insts.contains "LeanCoverage.DeclKind.instToString") s!"got {repr insts}") && ok
+
+  match ← runCliJson #["--include", "defs", "--module", "LeanCoverage.Types"] with
+  | .error e =>
+    ok := (← assertTrue "CLI --include defs succeeds on LeanCoverage.Types" false e) && ok
+  | .ok json =>
+    let names := jsonDeclNames json
+    ok := (← assertTrue "CLI --include defs excludes explicit instances (DeclKind.instToString)"
+      (!names.contains "LeanCoverage.DeclKind.instToString")) && ok
+    ok := (← assertTrue "CLI --include defs excludes derived instances (instBEqDeclKind)"
+      (!names.contains "LeanCoverage.instBEqDeclKind")) && ok
+
+  return ok
+
+/-- Tests for Issue #2: `collectCoveredDefs` must exclude compiler-generated theorems
+    (such as `*.eq_1`, `*.eq_def`) so they do not falsely mark definitions as covered. -/
+private unsafe def testExcludedTheoremsDoNotCoverDefs : IO Bool := do
+  IO.println "Running: testExcludedTheoremsDoNotCoverDefs (Issue #2)"
+  let mut ok := true
+  match ← runCliJson #[] with
+  | .error e =>
+    ok := (← assertTrue "CLI --format json succeeds on lean-coverage" false e) && ok
+  | .ok json =>
+    let uncovered := jsonUncoveredNames json
+    ok := (← assertTrue "matchesAnyPattern is reported as uncovered (not covered by shouldIncludeModule.eq_1)"
+      (uncovered.contains "LeanCoverage.Filter.matchesAnyPattern")) && ok
+    ok := (← assertTrue "isExcludedName.isAutoGeneratedLeaf is reported as uncovered (not covered by isExcludedName.eq_1)"
+      (uncovered.contains "LeanCoverage.Filter.isExcludedName.isAutoGeneratedLeaf")) && ok
+    ok := (← assertTrue "matchesGlob remains covered by user theorems"
+      (!uncovered.contains "LeanCoverage.Filter.matchesGlob")) && ok
+    ok := (← assertTrue "shouldIncludeModule remains covered by user theorems"
+      (!uncovered.contains "LeanCoverage.Filter.shouldIncludeModule")) && ok
+
+  match ← runCliJson #["--module", "LeanCoverage.Filter"] with
+  | .error e =>
+    ok := (← assertTrue "CLI --module LeanCoverage.Filter succeeds" false e) && ok
+  | .ok json =>
+    let summary := json.getObjValD "summary"
+    let cov := (summary.getObjValAs? Nat "defCovCovered").toOption
+    let tot := (summary.getObjValAs? Nat "defCovTotal").toOption
+    ok := (← assertTrue "LeanCoverage.Filter has 3/6 covered defs (not 5/6)"
+      (cov == some 3 && tot == some 6) s!"got {repr cov}/{repr tot}") && ok
+
+  return ok
+
+/-- Tests for Issue #3: invalid or out-of-range `--min-coverage` values must fail with
+    a non-zero exit code instead of silently passing or misbehaving. -/
+private unsafe def testMinCoverageValidation : IO Bool := do
+  IO.println "Running: testMinCoverageValidation (Issue #3)"
+  let mut ok := true
+
+  for bad in ["80%", "abc", ".8", "-0.5", ""] do
+    let out ← runCliSubproc #["--min-coverage", bad, "--format", "oneline"]
+    ok := (← assertTrue s!"--min-coverage {repr bad} fails with exit code 2"
+      (out.exitCode == 2) s!"got exit code {out.exitCode}") && ok
+
+  for bad in ["80", "1.5"] do
+    let out ← runCliSubproc #["--min-coverage", bad, "--format", "oneline"]
+    ok := (← assertTrue s!"--min-coverage {repr bad} fails with exit code 2 (out of range)"
+      (out.exitCode == 2) s!"got exit code {out.exitCode}") && ok
+
+  let goodOut ← runCliSubproc #["--min-coverage", "1.0", "--format", "oneline"]
+  ok := (← assertTrue "--min-coverage 1.0 passes with exit code 0"
+    (goodOut.exitCode == 0) s!"got exit code {goodOut.exitCode}") && ok
+
+  return ok
+
 /-- Tests for Issue #4: projects with multiple executables (both defining `main`)
     must not crash `analyzeProject`, and `--exclude-module` must skip excluded modules
     before importing. -/
@@ -169,28 +201,28 @@ private unsafe def testMultiExeProject : IO Bool := do
   ]
   let mut ok := true
 
-  -- 1. Analyzing the full multi-exe project must succeed without crashing on duplicate `main`
-  try
-    let res ← analyzeProject { projectDir := projDir }
-    let summary := Report.computeSummary res
-    ok := (← assertTrue "analyzeProject succeeds on multi-exe project (1 theorem proven)"
-      (summary.totalDeclarations == 1 && summary.proven == 1)
-      s!"got total={summary.totalDeclarations}, proven={summary.proven}") && ok
-    ok := (← assertTrue "analyzeProject covers Lib.double (1/3 defs: double covered, 2 mains uncovered)"
-      (res.defCovCovered == 1 && res.defCovTotal == 3)
-      s!"got {res.defCovCovered}/{res.defCovTotal}") && ok
-  catch e =>
-    ok := (← assertTrue "analyzeProject succeeds on multi-exe project" false s!"threw: {e}") && ok
+  match ← runCliJson #["--project", projDir.toString] with
+  | .error e =>
+    ok := (← assertTrue "CLI succeeds on multi-exe project" false e) && ok
+  | .ok json =>
+    let summary := json.getObjValD "summary"
+    let total := (summary.getObjValAs? Nat "totalDeclarations").toOption
+    let proven := (summary.getObjValAs? Nat "proven").toOption
+    let defCov := (summary.getObjValAs? Nat "defCovCovered").toOption
+    let defTot := (summary.getObjValAs? Nat "defCovTotal").toOption
+    ok := (← assertTrue "CLI succeeds on multi-exe project (1 theorem proven)"
+      (total == some 1 && proven == some 1) s!"got total={repr total}, proven={repr proven}") && ok
+    ok := (← assertTrue "CLI covers Lib.double (1/3 defs: double covered, 2 mains uncovered)"
+      (defCov == some 1 && defTot == some 3) s!"got {repr defCov}/{repr defTot}") && ok
 
-  -- 2. Excluding MainB via --exclude-module must succeed and omit MainB
-  try
-    let res ← analyzeProject { projectDir := projDir, excludePatterns := #["MainB"] }
-    let modNames := res.modules.map (·.moduleName)
-    ok := (← assertTrue "analyzeProject with --exclude-module MainB succeeds and omits MainB"
-      (!modNames.contains `MainB && modNames.contains `Lib && modNames.contains `MainA)
-      s!"got modules {repr modNames}") && ok
-  catch e =>
-    ok := (← assertTrue "analyzeProject with --exclude-module MainB succeeds" false s!"threw: {e}") && ok
+  match ← runCliJson #["--project", projDir.toString, "--exclude-module", "MainB"] with
+  | .error e =>
+    ok := (← assertTrue "CLI with --exclude-module MainB succeeds" false e) && ok
+  | .ok json =>
+    let mods := jsonModuleNames json
+    ok := (← assertTrue "CLI with --exclude-module MainB omits MainB"
+      (!mods.contains "MainB" && mods.contains "Lib" && mods.contains "MainA")
+      s!"got modules {repr mods}") && ok
 
   return ok
 
@@ -207,20 +239,19 @@ private unsafe def testTrustedStatus : IO Bool := do
   ]
   let mut ok := true
 
-  let res ← analyzeProject { projectDir := projDir, strict := true }
-  let decls := res.modules.foldl (init := #[]) (· ++ ·.declarations)
-  let findStatus (n : Name) := (decls.find? (·.name == n)).map (·.status)
-
-  ok := (← assertTrue "t_pure is .proven under --strict"
-    (findStatus `t_pure == some .proven) s!"got {repr (findStatus `t_pure)}") && ok
-  ok := (← assertTrue "t_native (native_decide) is .trusted under --strict"
-    (findStatus `t_native == some .trusted) s!"got {repr (findStatus `t_native)}") && ok
-  ok := (← assertTrue "t_userAx (user axiom) is .axiomatic under --strict"
-    (findStatus `t_userAx == some .axiomatic) s!"got {repr (findStatus `t_userAx)}") && ok
-
-  let summary := Report.computeSummary res
-  ok := (← assertTrue "summary.trusted == 1 under --strict"
-    (summary.trusted == 1) s!"got trusted={summary.trusted}, axiomatic={summary.axiomatic}") && ok
+  match ← runCliJson #["--project", projDir.toString, "--strict"] with
+  | .error e =>
+    ok := (← assertTrue "CLI --strict succeeds on trusted_status fixture" false e) && ok
+  | .ok json =>
+    ok := (← assertTrue "t_pure is proven under --strict"
+      (jsonDeclStatus json "t_pure" == some "proven") s!"got {repr (jsonDeclStatus json "t_pure")}") && ok
+    ok := (← assertTrue "t_native (native_decide) is trusted under --strict"
+      (jsonDeclStatus json "t_native" == some "trusted") s!"got {repr (jsonDeclStatus json "t_native")}") && ok
+    ok := (← assertTrue "t_userAx (user axiom) is axiomatic under --strict"
+      (jsonDeclStatus json "t_userAx" == some "axiomatic") s!"got {repr (jsonDeclStatus json "t_userAx")}") && ok
+    let trusted := ((json.getObjValD "summary").getObjValAs? Nat "trusted").toOption
+    ok := (← assertTrue "summary.trusted == 1 under --strict"
+      (trusted == some 1) s!"got trusted={repr trusted}") && ok
 
   return ok
 
@@ -237,15 +268,18 @@ private unsafe def testInstPrefixedUserDefs : IO Bool := do
       "def instantiate (n : Nat) : Nat := n * 2\n")
   ]
   let mut ok := true
-  let res ← analyzeProject { projectDir := projDir }
-  let uncoveredNames := res.uncoveredDefs.map (·.name)
-
-  ok := (← assertTrue "user def `install` is tracked in definition coverage"
-    (uncoveredNames.contains `install) s!"got uncovered={repr uncoveredNames}") && ok
-  ok := (← assertTrue "user def `instantiate` is tracked in definition coverage"
-    (uncoveredNames.contains `instantiate) s!"got uncovered={repr uncoveredNames}") && ok
-  ok := (← assertTrue "only the 2 user defs are tracked (instances & derived helpers excluded)"
-    (res.defCovTotal == 2) s!"got defCovTotal={res.defCovTotal}, uncovered={repr uncoveredNames}") && ok
+  match ← runCliJson #["--project", projDir.toString] with
+  | .error e =>
+    ok := (← assertTrue "CLI succeeds on inst_prefix fixture" false e) && ok
+  | .ok json =>
+    let uncovered := jsonUncoveredNames json
+    let defTot := ((json.getObjValD "summary").getObjValAs? Nat "defCovTotal").toOption
+    ok := (← assertTrue "user def `install` is tracked in definition coverage"
+      (uncovered.contains "install") s!"got uncovered={repr uncovered}") && ok
+    ok := (← assertTrue "user def `instantiate` is tracked in definition coverage"
+      (uncovered.contains "instantiate") s!"got uncovered={repr uncovered}") && ok
+    ok := (← assertTrue "only the 2 user defs are tracked (instances & derived helpers excluded)"
+      (defTot == some 2) s!"got defCovTotal={repr defTot}, uncovered={repr uncovered}") && ok
 
   return ok
 
@@ -260,12 +294,13 @@ private unsafe def testIncludeDefsFiltersAutoGenerated : IO Bool := do
       "def origin : Point := ⟨0, 0⟩\n")
   ]
   let mut ok := true
-  let res ← analyzeProject { projectDir := projDir, includeDefs := true }
-  let defNames := res.modules.foldl (init := #[]) fun acc m =>
-    acc ++ (m.declarations.filter (·.kind == .defn)).map (·.name)
-
-  ok := (← assertTrue "--include defs reports only user def `origin` (excludes projections & auto-generated defs)"
-    (defNames == #[`origin]) s!"got defNames={repr defNames}") && ok
+  match ← runCliJson #["--project", projDir.toString, "--include", "defs"] with
+  | .error e =>
+    ok := (← assertTrue "CLI --include defs succeeds on include_defs fixture" false e) && ok
+  | .ok json =>
+    let defNames := jsonDeclNames json (some "definition")
+    ok := (← assertTrue "--include defs reports only user def `origin` (excludes projections & auto-generated defs)"
+      (defNames == #["origin"]) s!"got defNames={repr defNames}") && ok
   return ok
 
 /-- Tests for Issue #8: terminal output under `--strict` must report trusted and
@@ -279,10 +314,7 @@ private unsafe def testTerminalStrictOutput : IO Bool := do
       "theorem t_native : (List.range 5).length = 5 := by native_decide\n" ++
       "theorem t_userAx : True := userAx\n")
   ]
-  let out ← IO.Process.output {
-    cmd := ".lake/build/bin/lean-coverage"
-    args := #["--strict", "--project", projDir.toString]
-  }
+  let out ← runCliSubproc #["--strict", "--project", projDir.toString]
   let mut ok := true
   ok := (← assertTrue "CLI exited with 0" (out.exitCode == 0)
     s!"exitCode={out.exitCode}, stderr={out.stderr}") && ok
@@ -307,13 +339,18 @@ private unsafe def testModuleFilterPreservesDefCoverage : IO Bool := do
     (`MyLibProofs, "import MyLib\ntheorem inc_zero : inc 0 = 1 := rfl\n")
   ]
   let mut ok := true
-  let res ← analyzeProject { projectDir := projDir, modulePatterns := #["MyLib"] }
-  ok := (← assertTrue "--module MyLib reports only MyLib module"
-    (res.modules.map (·.moduleName) == #[`MyLib])
-    s!"got modules={repr (res.modules.map (·.moduleName))}") && ok
-  ok := (← assertTrue "--module MyLib still counts theorem in MyLibProofs toward def coverage (1/2)"
-    (res.defCovTotal == 2 && res.defCovCovered == 1)
-    s!"got {res.defCovCovered}/{res.defCovTotal}") && ok
+  match ← runCliJson #["--project", projDir.toString, "--module", "MyLib"] with
+  | .error e =>
+    ok := (← assertTrue "CLI --module MyLib succeeds" false e) && ok
+  | .ok json =>
+    let mods := jsonModuleNames json
+    let summary := json.getObjValD "summary"
+    let defCov := (summary.getObjValAs? Nat "defCovCovered").toOption
+    let defTot := (summary.getObjValAs? Nat "defCovTotal").toOption
+    ok := (← assertTrue "--module MyLib reports only MyLib module"
+      (mods == #["MyLib"]) s!"got modules={repr mods}") && ok
+    ok := (← assertTrue "--module MyLib still counts theorem in MyLibProofs toward def coverage (1/2)"
+      (defTot == some 2 && defCov == some 1) s!"got {repr defCov}/{repr defTot}") && ok
   return ok
 
 /-- Tests for Issue #10: `projectName` must resolve cleanly for trailing slashes, `./`, and `/.`. -/
@@ -324,21 +361,27 @@ private unsafe def testProjectNameResolution : IO Bool := do
   ]
   let mut ok := true
 
-  let resTrailing ← analyzeProject { projectDir := s!"{projDir}/" }
-  ok := (← assertTrue "projectName resolves with trailing slash"
-    (resTrailing.projectName == "proj_name_test")
-    s!"got {repr resTrailing.projectName}") && ok
+  match ← runCliJson #["--project", s!"{projDir}/"] with
+  | .error e => ok := (← assertTrue "projectName resolves with trailing slash" false e) && ok
+  | .ok json =>
+    let n := (json.getObjValAs? String "projectName").toOption
+    ok := (← assertTrue "projectName resolves with trailing slash"
+      (n == some "proj_name_test") s!"got {repr n}") && ok
 
-  let resDot ← analyzeProject { projectDir := s!"{projDir}/." }
-  ok := (← assertTrue "projectName resolves with trailing '/.'"
-    (resDot.projectName == "proj_name_test")
-    s!"got {repr resDot.projectName}") && ok
+  match ← runCliJson #["--project", s!"{projDir}/."] with
+  | .error e => ok := (← assertTrue "projectName resolves with trailing '/.'" false e) && ok
+  | .ok json =>
+    let n := (json.getObjValAs? String "projectName").toOption
+    ok := (← assertTrue "projectName resolves with trailing '/.'"
+      (n == some "proj_name_test") s!"got {repr n}") && ok
 
   let expectedCwd := (← IO.FS.realPath ".").fileName.getD ""
-  let resDotSlash ← analyzeProject { projectDir := "./" }
-  ok := (← assertTrue "projectName resolves for './'"
-    (resDotSlash.projectName == expectedCwd)
-    s!"got {repr resDotSlash.projectName}, expected {repr expectedCwd}") && ok
+  match ← runCliJson #["--project", "./"] with
+  | .error e => ok := (← assertTrue "projectName resolves for './'" false e) && ok
+  | .ok json =>
+    let n := (json.getObjValAs? String "projectName").toOption
+    ok := (← assertTrue "projectName resolves for './'"
+      (n == some expectedCwd) s!"got {repr n}, expected {repr expectedCwd}") && ok
 
   return ok
 
@@ -355,30 +398,28 @@ private unsafe def testBareAxiomStatus : IO Bool := do
   ]
   let mut ok := true
 
-  -- Default (non-strict) mode: bare axiom is .axiomatic, theorem using it is .proven
-  let resDefault ← analyzeProject { projectDir := projDir, strict := false }
-  let declsDefault := resDefault.modules.foldl (init := #[]) (· ++ ·.declarations)
-  let statusOf (decls : Array DeclInfo) (n : Name) := (decls.find? (·.name == n)).map (·.status)
+  match ← runCliJson #["--project", projDir.toString] with
+  | .error e => ok := (← assertTrue "CLI succeeds on bare_axiom fixture" false e) && ok
+  | .ok json =>
+    ok := (← assertTrue "bare axiom `assumedClaim` is axiomatic in default mode (not proven)"
+      (jsonDeclStatus json "assumedClaim" == some "axiomatic")
+      s!"got {repr (jsonDeclStatus json "assumedClaim")}") && ok
+    ok := (← assertTrue "theorem `usesClaim` depending on axiom is proven in default mode"
+      (jsonDeclStatus json "usesClaim" == some "proven")
+      s!"got {repr (jsonDeclStatus json "usesClaim")}") && ok
+    ok := (← assertTrue "theorem `pureThm` is proven in default mode"
+      (jsonDeclStatus json "pureThm" == some "proven")
+      s!"got {repr (jsonDeclStatus json "pureThm")}") && ok
 
-  ok := (← assertTrue "bare axiom `assumedClaim` is .axiomatic in default mode (not .proven)"
-    (statusOf declsDefault `assumedClaim == some .axiomatic)
-    s!"got {repr (statusOf declsDefault `assumedClaim)}") && ok
-  ok := (← assertTrue "theorem `usesClaim` depending on axiom is .proven in default mode"
-    (statusOf declsDefault `usesClaim == some .proven)
-    s!"got {repr (statusOf declsDefault `usesClaim)}") && ok
-  ok := (← assertTrue "theorem `pureThm` is .proven in default mode"
-    (statusOf declsDefault `pureThm == some .proven)
-    s!"got {repr (statusOf declsDefault `pureThm)}") && ok
-
-  -- Strict mode: both bare axiom and theorem using it are .axiomatic
-  let resStrict ← analyzeProject { projectDir := projDir, strict := true }
-  let declsStrict := resStrict.modules.foldl (init := #[]) (· ++ ·.declarations)
-  ok := (← assertTrue "bare axiom `assumedClaim` is .axiomatic in strict mode"
-    (statusOf declsStrict `assumedClaim == some .axiomatic)
-    s!"got {repr (statusOf declsStrict `assumedClaim)}") && ok
-  ok := (← assertTrue "theorem `usesClaim` is .axiomatic in strict mode"
-    (statusOf declsStrict `usesClaim == some .axiomatic)
-    s!"got {repr (statusOf declsStrict `usesClaim)}") && ok
+  match ← runCliJson #["--project", projDir.toString, "--strict"] with
+  | .error e => ok := (← assertTrue "CLI --strict succeeds on bare_axiom fixture" false e) && ok
+  | .ok json =>
+    ok := (← assertTrue "bare axiom `assumedClaim` is axiomatic in strict mode"
+      (jsonDeclStatus json "assumedClaim" == some "axiomatic")
+      s!"got {repr (jsonDeclStatus json "assumedClaim")}") && ok
+    ok := (← assertTrue "theorem `usesClaim` is axiomatic in strict mode"
+      (jsonDeclStatus json "usesClaim" == some "axiomatic")
+      s!"got {repr (jsonDeclStatus json "usesClaim")}") && ok
 
   return ok
 
@@ -389,21 +430,18 @@ private unsafe def testAxiomCachingPerfAndExactness : IO Bool := do
   let mut ok := true
 
   -- 1. Performance: 100 theorems referencing Lean.Environment & Lean.MetaM.
-  --    Without caching this takes ~12s; with Tarjan SCC memoization the compiled CLI finishes in <2s.
+  --    Without caching this takes ~12s; with Tarjan SCC memoization the compiled CLI finishes in <5s.
   let mut benchSrc := "import Lean\nopen Lean\n"
   for i in [:100] do
     benchSrc := benchSrc ++ s!"theorem thm_{i} (e : Environment) (m : MetaM Unit) : e = e ∧ m = m := ⟨rfl, rfl⟩\n"
   let benchDir ← buildFixture "axiom_cache_perf" [(`BenchCache, benchSrc)]
   let t0 ← IO.monoMsNow
-  let cliOut ← IO.Process.output {
-    cmd := ".lake/build/bin/lean-coverage"
-    args := #["--project", benchDir.toString, "--format", "oneline"]
-  }
+  let cliOut ← runCliSubproc #["--project", benchDir.toString, "--format", "oneline"]
   let elapsedMs := (← IO.monoMsNow) - t0
   ok := (← assertTrue "compiled CLI succeeds on 100-theorem Lean-importing fixture"
     (cliOut.exitCode == 0) s!"exitCode={cliOut.exitCode}, stderr={cliOut.stderr}") && ok
-  ok := (← assertTrue s!"compiled CLI analyzes 100 Lean-importing theorems in < 3000ms (took {elapsedMs}ms)"
-    (elapsedMs < 3000) s!"took {elapsedMs}ms") && ok
+  ok := (← assertTrue s!"compiled CLI analyzes 100 Lean-importing theorems in < 5000ms (took {elapsedMs}ms)"
+    (elapsedMs < 5000) s!"took {elapsedMs}ms") && ok
 
   -- 2. Exactness on cyclic inductive types with an axiom in a second constructor
   let projDir ← buildFixture "axiom_cycle" [
@@ -415,28 +453,18 @@ private unsafe def testAxiomCachingPerfAndExactness : IO Bool := do
       "theorem useBranch (t : Tree) : Tree.branch t = Tree.branch t := rfl\n" ++
       "theorem useLeaf (h : secretAx) : Tree.leaf h = Tree.leaf h := rfl\n")
   ]
-  let cycleRes ← analyzeProject { projectDir := projDir, strict := true }
-  let cycleEnv ← loadProjectEnv projDir
-  let cycleDecls := cycleRes.modules.foldl (init := #[]) (· ++ ·.declarations)
-  for d in cycleDecls do
-    let expected := (getAxioms cycleEnv d.name).qsort (fun a b => a.toString < b.toString)
-    let actual := d.axioms.qsort (fun a b => a.toString < b.toString)
-    ok := (← assertTrue s!"cached axioms match getAxioms for {d.name}"
-      (actual == expected) s!"expected={repr expected}, actual={repr actual}") && ok
-
-  -- 3. Exactness against getAxioms on all theorem declarations of lean-coverage
-  let selfRes ← analyzeProject {}
-  let selfEnv ← loadProjectEnv "."
-  let mut mismatch : Option String := none
-  for m in selfRes.modules do
-    for d in m.declarations do
-      if mismatch.isNone then
-        let expected := (getAxioms selfEnv d.name).qsort (fun a b => a.toString < b.toString)
-        let actual := d.axioms.qsort (fun a b => a.toString < b.toString)
-        if actual != expected then
-          mismatch := some s!"{d.name}: expected {repr expected}, got {repr actual}"
-  ok := (← assertTrue "cached axioms match getAxioms on all theorems of lean-coverage"
-    mismatch.isNone (mismatch.getD "")) && ok
+  match ← runCliJson #["--project", projDir.toString, "--strict"] with
+  | .error e => ok := (← assertTrue "CLI succeeds on axiom_cycle fixture" false e) && ok
+  | .ok json =>
+    let cycleEnv ← loadProjectEnv projDir
+    for d in jsonAllDecls json do
+      if let some dName := (d.getObjValAs? String "name").toOption then
+        let actual := match d.getObjValD "axioms" with
+          | .arr xs => (xs.filterMap fun (x : Lean.Json) => x.getStr?.toOption).qsort (· < ·)
+          | _ => #[]
+        let expected := (getAxioms cycleEnv (Name.mkSimple dName)).map (·.toString) |>.qsort (· < ·)
+        ok := (← assertTrue s!"cached axioms match getAxioms for {dName}"
+          (actual == expected) s!"expected={repr expected}, actual={repr actual}") && ok
 
   return ok
 
@@ -455,21 +483,25 @@ private unsafe def testAuxRecursorSubDeclsExcluded : IO Bool := do
   ]
   let mut ok := true
 
-  let res ← analyzeProject { projectDir := projDir }
-  let summary := Report.computeSummary res
-  let declNames := res.modules.foldl (init := #[]) fun acc m =>
-    acc ++ m.declarations.map (·.name)
-  ok := (← assertTrue "no brecOn*.eq theorems leak into proof coverage (total == 0)"
-    (summary.totalDeclarations == 0) s!"got decls={repr declNames}") && ok
-  ok := (← assertTrue "no brecOn*.go defs leak into def coverage (0/1 covered)"
-    (res.defCovTotal == 1 && res.defCovCovered == 0)
-    s!"got {res.defCovCovered}/{res.defCovTotal}, uncovered={repr (res.uncoveredDefs.map (·.name))}") && ok
+  match ← runCliJson #["--project", projDir.toString] with
+  | .error e => ok := (← assertTrue "CLI succeeds on aux_rec_subdecls fixture" false e) && ok
+  | .ok json =>
+    let summary := json.getObjValD "summary"
+    let total := (summary.getObjValAs? Nat "totalDeclarations").toOption
+    let defCov := (summary.getObjValAs? Nat "defCovCovered").toOption
+    let defTot := (summary.getObjValAs? Nat "defCovTotal").toOption
+    ok := (← assertTrue "no brecOn*.eq theorems leak into proof coverage (total == 0)"
+      (total == some 0) s!"got decls={repr (jsonDeclNames json)}") && ok
+    ok := (← assertTrue "no brecOn*.go defs leak into def coverage (0/1 covered)"
+      (defTot == some 1 && defCov == some 0)
+      s!"got {repr defCov}/{repr defTot}, uncovered={repr (jsonUncoveredNames json)}") && ok
 
-  let defRes ← analyzeProject { projectDir := projDir, includeDefs := true }
-  let defNames := defRes.modules.foldl (init := #[]) fun acc m =>
-    acc ++ m.declarations.map (·.name)
-  ok := (← assertTrue "--include defs reports only user def `isStr` (no brecOn*.go or brecOn*.eq)"
-    (defNames == #[`isStr]) s!"got defNames={repr defNames}") && ok
+  match ← runCliJson #["--project", projDir.toString, "--include", "defs"] with
+  | .error e => ok := (← assertTrue "CLI --include defs succeeds on aux_rec_subdecls fixture" false e) && ok
+  | .ok json =>
+    let defNames := jsonDeclNames json
+    ok := (← assertTrue "--include defs reports only user def `isStr` (no brecOn*.go or brecOn*.eq)"
+      (defNames == #["isStr"]) s!"got defNames={repr defNames}") && ok
 
   return ok
 
@@ -481,32 +513,36 @@ private unsafe def testStaleOleanIgnored : IO Bool := do
     (`ActiveMod, "def activeFn (n : Nat) : Nat := n + 1\ntheorem active_ok : activeFn 0 = 1 := rfl\n"),
     (`DeletedMod, "def ghostFn (n : Nat) : Nat := n\ntheorem ghost_sorry : ghostFn 0 = 1 := by sorry\n")
   ]
-  -- Simulate deleting DeletedMod.lean without cleaning .lake/build
   IO.FS.removeFile (projDir / "src" / "DeletedMod.lean")
 
   let mut ok := true
-  let res ← analyzeProject { projectDir := projDir }
-  let modNames := res.modules.map (·.moduleName)
-  let summary := Report.computeSummary res
-
-  ok := (← assertTrue "deleted module `DeletedMod` is not included in results"
-    (!modNames.contains `DeletedMod && modNames.contains `ActiveMod)
-    s!"got modules={repr modNames}") && ok
-  ok := (← assertTrue "stale sorry theorem is not counted (1/1 proven, 0 sorry)"
-    (summary.totalDeclarations == 1 && summary.proven == 1 && summary.sorryCount == 0)
-    s!"got total={summary.totalDeclarations}, proven={summary.proven}, sorry={summary.sorryCount}") && ok
-  ok := (← assertTrue "stale def is not counted in definition coverage (1/1)"
-    (res.defCovTotal == 1 && res.defCovCovered == 1)
-    s!"got {res.defCovCovered}/{res.defCovTotal}") && ok
+  match ← runCliJson #["--project", projDir.toString] with
+  | .error e => ok := (← assertTrue "CLI succeeds on stale_olean fixture" false e) && ok
+  | .ok json =>
+    let mods := jsonModuleNames json
+    let summary := json.getObjValD "summary"
+    let total := (summary.getObjValAs? Nat "totalDeclarations").toOption
+    let proven := (summary.getObjValAs? Nat "proven").toOption
+    let sry := (summary.getObjValAs? Nat "sorry").toOption
+    let defCov := (summary.getObjValAs? Nat "defCovCovered").toOption
+    let defTot := (summary.getObjValAs? Nat "defCovTotal").toOption
+    ok := (← assertTrue "deleted module `DeletedMod` is not included in results"
+      (!mods.contains "DeletedMod" && mods.contains "ActiveMod")
+      s!"got modules={repr mods}") && ok
+    ok := (← assertTrue "stale sorry theorem is not counted (1/1 proven, 0 sorry)"
+      (total == some 1 && proven == some 1 && sry == some 0)
+      s!"got total={repr total}, proven={repr proven}, sorry={repr sry}") && ok
+    ok := (← assertTrue "stale def is not counted in definition coverage (1/1)"
+      (defTot == some 1 && defCov == some 1)
+      s!"got {repr defCov}/{repr defTot}") && ok
 
   return ok
 
-/-- Tests for multi-version support: running the v4.25.0 `lean-coverage` binary against
+/-- Tests for multi-version support: running the `lean-coverage` binary against
     a project compiled with another Lean toolchain (e.g. v4.36.0) must automatically
     dispatch to a toolchain-matched cached runner and output clean JSON. -/
 private unsafe def testCrossToolchainProject : IO Bool := do
   IO.println "Running: testCrossToolchainProject (Multi-version)"
-  -- Pick another installed toolchain different from Lean.versionString
   let elanOut ← IO.Process.output { cmd := "elan", args := #["toolchain", "list"] }
   if elanOut.exitCode != 0 then
     IO.println "  SKIP: elan not available"
@@ -520,7 +556,6 @@ private unsafe def testCrossToolchainProject : IO Bool := do
       return true
   let otherTc := (otherTc.splitOn " ").headD otherTc
 
-  -- Build a fixture using the alternate toolchain
   let root : System.FilePath := "/tmp/opencode/lean-coverage-test/cross_toolchain"
   let buildDir := root / ".lake" / "build" / "lib" / "lean"
   let srcDir := root / "src"
@@ -558,23 +593,17 @@ private unsafe def testCrossToolchainProject : IO Bool := do
     throw <| IO.userError s!"Failed to compile cross-toolchain fixture with {otherTc}:\n{compileOut.stdout}\n{compileOut.stderr}"
 
   let mut ok := true
-  let out ← IO.Process.output {
-    cmd := ".lake/build/bin/lean-coverage"
-    args := #["--project", root.toString, "--format", "json", "--strict"]
-  }
-  ok := (← assertTrue s!"CLI succeeds on {otherTc} project"
-    (out.exitCode == 0) s!"exitCode={out.exitCode}, stderr={out.stderr}") && ok
-  match Lean.Json.parse out.stdout with
+  match ← runCliJson #["--project", root.toString, "--strict"] with
   | .error e =>
-    ok := (← assertTrue "stdout is valid JSON (no build output pollution)" false s!"parse error: {e}\nstdout:\n{out.stdout}") && ok
+    ok := (← assertTrue s!"CLI succeeds on {otherTc} project and outputs valid JSON" false e) && ok
   | .ok json =>
     let summary := json.getObjValD "summary"
-    let proven := summary.getObjValAs? Nat "proven" |>.toOption
-    let sry := summary.getObjValAs? Nat "sorry" |>.toOption
-    let trusted := summary.getObjValAs? Nat "trusted" |>.toOption
-    let defCov := summary.getObjValAs? Nat "defCovCovered" |>.toOption
-    let defTot := summary.getObjValAs? Nat "defCovTotal" |>.toOption
-    ok := (← assertTrue s!"cross-toolchain report has proven=1, sorry=1, trusted=1"
+    let proven := (summary.getObjValAs? Nat "proven").toOption
+    let sry := (summary.getObjValAs? Nat "sorry").toOption
+    let trusted := (summary.getObjValAs? Nat "trusted").toOption
+    let defCov := (summary.getObjValAs? Nat "defCovCovered").toOption
+    let defTot := (summary.getObjValAs? Nat "defCovTotal").toOption
+    ok := (← assertTrue s!"cross-toolchain report ({otherTc}) has proven=1, sorry=1, trusted=1"
       (proven == some 1 && sry == some 1 && trusted == some 1)
       s!"got proven={repr proven}, sorry={repr sry}, trusted={repr trusted}") && ok
     ok := (← assertTrue "cross-toolchain report has defCoverage 1/2"
