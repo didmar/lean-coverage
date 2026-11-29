@@ -215,11 +215,8 @@ unsafe def analyzeProject (config : Config) : IO AnalysisResult := do
     coveredDefs := collectCoveredDefs env moduleNames batchModuleSet projectDefs coveredDefs
 
   -- Resolve project name
-  let projectName ← if config.projectDir.toString == "." then do
-      let cwd ← IO.currentDir
-      pure (cwd.fileName.getD "unknown")
-    else
-      pure (config.projectDir.normalize.fileName.getD "unknown")
+  let realDir ← IO.FS.realPath config.projectDir
+  let projectName := realDir.fileName.getD "unknown"
 
   -- Compute per-module def counts
   let modDefTotal : Std.HashMap Name Nat := projectDefs.fold (init := {}) fun acc (modName, _) =>
