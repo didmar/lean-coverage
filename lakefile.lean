@@ -6,9 +6,6 @@ package «lean-coverage» where
     ⟨`autoImplicit, false⟩
   ]
 
-require Cli from git
-  "https://github.com/leanprover/lean4-cli" @ "v4.25.0"
-
 lean_lib LeanCoverage where
   srcDir := "."
 
