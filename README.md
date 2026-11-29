@@ -141,7 +141,7 @@ jobs:
   update-badge:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Lean and build
         uses: leanprover/lean-action@v1
@@ -182,7 +182,7 @@ jobs:
           done
 
       - name: Update proof coverage badge
-        uses: schneegans/dynamic-badges-action@v1.7.0
+        uses: schneegans/dynamic-badges-action@v1.9.0
         with:
           auth: ${{ secrets.GIST_SECRET }}
           gistID: <YOUR_GIST_ID>
@@ -192,7 +192,7 @@ jobs:
           color: ${{ env.PROOF_COLOR }}
 
       - name: Update def coverage badge
-        uses: schneegans/dynamic-badges-action@v1.7.0
+        uses: schneegans/dynamic-badges-action@v1.9.0
         with:
           auth: ${{ secrets.GIST_SECRET }}
           gistID: <YOUR_GIST_ID>
