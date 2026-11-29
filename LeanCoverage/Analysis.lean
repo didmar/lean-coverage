@@ -250,6 +250,7 @@ where
         let modName := moduleNames[modIdx]!
         if !projectModuleSet.contains modName then acc
         else if !(Filter.shouldIncludeModule config modName) then acc
+        else if Filter.isExcludedDecl env name then acc
         else
           match env.find? name with
           | some (.thmInfo ti) =>
