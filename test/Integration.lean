@@ -224,6 +224,31 @@ private unsafe def testTrustedStatus : IO Bool := do
 
   return ok
 
+/-- Tests for Issue #6: user definitions whose names start with `inst` (like `install`,
+    `instantiate`) must NOT be excluded from definition coverage, while derived instances
+    and their sub-definitions (`instBEqBox.beq`, etc.) remain excluded. -/
+private unsafe def testInstPrefixedUserDefs : IO Bool := do
+  IO.println "Running: testInstPrefixedUserDefs (Issue #6)"
+  let projDir ← buildFixture "inst_prefix" [
+    (`InstTest,
+      "structure Box where\n  val : Nat\n  deriving BEq, Repr\n" ++
+      "instance customToString : ToString Box := ⟨fun b => toString b.val⟩\n" ++
+      "def install (n : Nat) : Nat := n + 1\n" ++
+      "def instantiate (n : Nat) : Nat := n * 2\n")
+  ]
+  let mut ok := true
+  let res ← analyzeProject { projectDir := projDir }
+  let uncoveredNames := res.uncoveredDefs.map (·.name)
+
+  ok := (← assertTrue "user def `install` is tracked in definition coverage"
+    (uncoveredNames.contains `install) s!"got uncovered={repr uncoveredNames}") && ok
+  ok := (← assertTrue "user def `instantiate` is tracked in definition coverage"
+    (uncoveredNames.contains `instantiate) s!"got uncovered={repr uncoveredNames}") && ok
+  ok := (← assertTrue "only the 2 user defs are tracked (instances & derived helpers excluded)"
+    (res.defCovTotal == 2) s!"got defCovTotal={res.defCovTotal}, uncovered={repr uncoveredNames}") && ok
+
+  return ok
+
 unsafe def main : IO UInt32 := do
   let mut ok := true
   ok := (← testEnvExtensionsLoaded) && ok
@@ -231,6 +256,7 @@ unsafe def main : IO UInt32 := do
   ok := (← testMinCoverageValidation) && ok
   ok := (← testMultiExeProject) && ok
   ok := (← testTrustedStatus) && ok
+  ok := (← testInstPrefixedUserDefs) && ok
   if ok then
     IO.println "\nAll integration tests passed."
     return 0
