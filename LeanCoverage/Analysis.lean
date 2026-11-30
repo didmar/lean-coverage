@@ -311,7 +311,7 @@ private def discoverProjectModulesIn (projectDir buildDir : System.FilePath) : I
       if hasSource relPath then
         let modName := pathToModuleName relPath
         modules := modules.push modName
-  return modules
+  return modules.qsort (fun a b => toString a < toString b)
 
 /-- Discover project module names by scanning .olean files in the build dir,
     filtering out stale `.olean` files whose `.lean` source no longer exists. -/

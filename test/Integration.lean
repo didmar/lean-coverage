@@ -902,6 +902,15 @@ private unsafe def testMinDefCoverageAndZeroTheoremRepo : IO Bool := do
   ok := (← assertTrue "lean-coverage fails --min-def-coverage 1.0 (exit 1)"
     (failSelfDef.exitCode == 1) s!"got exit code {failSelfDef.exitCode}") && ok
 
+  match ← runCliJson #[] with
+  | .error e =>
+    ok := (← assertTrue "CLI --format json succeeds on self for module ordering check" false e) && ok
+  | .ok json =>
+    let mods := jsonModuleNames json
+    let sortedMods := mods.qsort (· < ·)
+    ok := (← assertTrue "modules in JSON output are sorted alphabetically"
+      (mods == sortedMods && mods.size > 1) s!"got {repr mods}") && ok
+
   return ok
 
 unsafe def main : IO UInt32 := do
