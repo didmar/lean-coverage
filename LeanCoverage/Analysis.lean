@@ -113,6 +113,37 @@ private def collectAxiomsCached (env : Environment) (name : Name)
     let (_, st') := (tarjanVisit env name).run st
     (st'.cache.getD name #[], st')
 
+/-- Check whether a constant directly uses `sorryAx` (traversing only into
+    excluded compiler-generated/private helper declarations, stopping at any
+    non-excluded user declaration). -/
+private partial def hasDirectSorry (env : Environment) (root : Name) : Bool :=
+  go #[root] ({} : NameHashSet)
+where
+  go (worklist : Array Name) (visited : NameHashSet) : Bool :=
+    match worklist.back? with
+    | none => false
+    | some v =>
+      let rest := worklist.pop
+      if visited.contains v then
+        go rest visited
+      else
+        let visited := visited.insert v
+        let deps : Array Name :=
+          match env.find? v with
+          | some (.axiomInfo ci)  => ci.type.getUsedConstants
+          | some (.defnInfo ci)   => ci.type.getUsedConstants ++ ci.value.getUsedConstants
+          | some (.thmInfo ci)    => ci.type.getUsedConstants ++ ci.value.getUsedConstants
+          | some (.opaqueInfo ci) => ci.type.getUsedConstants ++ ci.value.getUsedConstants
+          | _                     => #[]
+        if deps.any (· == ``sorryAx) then
+          true
+        else
+          let next := deps.foldl (init := rest) fun acc w =>
+            if !visited.contains w && Filter.isExcludedDecl env w then
+              acc.push w
+            else acc
+          go next visited
+
 /-- Get the transitive axiom closure for a constant. -/
 def getAxioms (env : Environment) (name : Name) : Array Name :=
   (collectAxiomsCached env name {}).1
@@ -170,12 +201,61 @@ private def pathToModuleName (relPath : String) : Name :=
   let parts := relPath.splitOn "/"
   parts.foldl (fun acc part => .str acc part) .anonymous
 
-/-- Resolve the olean build directory for a project (Lake v4.25+ uses .lake/build/lib/lean). -/
-private def resolveBuildDir (projectDir : System.FilePath) : IO System.FilePath := do
+private def trimStr (s : String) : String :=
+  let cs := s.toList.dropWhile Char.isWhitespace
+  let cs := cs.reverse.dropWhile Char.isWhitespace |>.reverse
+  cs.foldl String.push ""
+
+/-- Deduplicate a list of file paths preserving order. -/
+private def dedupPaths (paths : List System.FilePath) : List System.FilePath :=
+  let (_, rev) := paths.foldl (init := (({} : Std.HashSet String), [])) fun (seen, acc) p =>
+    let s := p.toString
+    if s.isEmpty || seen.contains s then (seen, acc)
+    else (seen.insert s, p :: acc)
+  rev.reverse
+
+/-- Query Lake for the project's actual `LEAN_PATH` (handling local path deps,
+    workspaces, custom `packagesDir`, and custom `buildDir`). Returns `[]` for
+    non-Lake directories or if `lake` is unavailable. -/
+private def discoverLakeSearchPaths (projectDir : System.FilePath) : IO (List System.FilePath) := do
+  let hasLakefile :=
+    (← (projectDir / "lakefile.lean").pathExists) ||
+    (← (projectDir / "lakefile.toml").pathExists)
+  if !hasLakefile then return []
+  try
+    let out ← IO.Process.output {
+      cmd := "lake"
+      args := #["env", "printenv", "LEAN_PATH"]
+      cwd := some projectDir
+      env := #[("LEAN_PATH", none)]
+    }
+    if out.exitCode != 0 then return []
+    let raw := trimStr out.stdout
+    if raw.isEmpty then return []
+    let parsed := System.SearchPath.parse raw
+    let mut existing : List System.FilePath := []
+    for p in parsed do
+      if !p.toString.isEmpty && (← p.isDir) then
+        existing := p :: existing
+    return existing.reverse
+  catch _ =>
+    return []
+
+/-- Resolve the olean build directory for a project (Lake v4.25+ uses .lake/build/lib/lean;
+    also checks Lake's reported `LEAN_PATH` for custom `buildDir` configurations). -/
+private def resolveBuildDir (projectDir : System.FilePath)
+    (lakePaths : List System.FilePath := []) : IO System.FilePath := do
   let leanDir := projectDir / ".lake" / "build" / "lib" / "lean"
   if ← leanDir.pathExists then return leanDir
   let libDir := projectDir / ".lake" / "build" / "lib"
   if ← libDir.pathExists then return libDir
+  if !lakePaths.isEmpty then
+    let realProj := (← IO.FS.realPath projectDir).toString
+    let projPrefix := realProj ++ "/"
+    for p in lakePaths do
+      let realP := (← IO.FS.realPath p).toString
+      if realP.startsWith projPrefix && (realP.splitOn "/.lake/packages/").length == 1 then
+        return p
   throw <| IO.userError s!"Build directory not found: {leanDir}\nPlease run `lake build` first."
 
 /-- Discover build lib directories for all Lake packages (dependencies). -/
@@ -210,10 +290,9 @@ private partial def collectLeanSources (dir : System.FilePath) (prefix_ : String
       result := result.push rel
   return result
 
-/-- Discover project module names by scanning .olean files in the build dir,
+/-- Discover project module names by scanning `.olean` files in `buildDir`,
     filtering out stale `.olean` files whose `.lean` source no longer exists. -/
-def discoverProjectModules (projectDir : System.FilePath) : IO (Array Name) := do
-  let buildDir ← resolveBuildDir projectDir
+private def discoverProjectModulesIn (projectDir buildDir : System.FilePath) : IO (Array Name) := do
   let allFiles ← walkDir buildDir
   let leanSources ← collectLeanSources projectDir
   let hasSource (relPath : String) : Bool :=
@@ -233,6 +312,13 @@ def discoverProjectModules (projectDir : System.FilePath) : IO (Array Name) := d
         let modName := pathToModuleName relPath
         modules := modules.push modName
   return modules
+
+/-- Discover project module names by scanning .olean files in the build dir,
+    filtering out stale `.olean` files whose `.lean` source no longer exists. -/
+def discoverProjectModules (projectDir : System.FilePath) : IO (Array Name) := do
+  let lakePaths ← discoverLakeSearchPaths projectDir
+  let buildDir ← resolveBuildDir projectDir lakePaths
+  discoverProjectModulesIn projectDir buildDir
 
 /-- Import modules into non-conflicting environment batches, splitting only if
     two modules define conflicting declarations (e.g., multiple executables defining `main`). -/
@@ -257,27 +343,85 @@ private unsafe def importModulesPartitioned (mods : Array Name)
 /-- Load the Lean environment for a project. -/
 unsafe def loadProjectEnv (projectDir : System.FilePath) : IO Environment := do
   let sysroot ← findSysroot
-  let buildDir ← resolveBuildDir projectDir
+  let lakePaths ← discoverLakeSearchPaths projectDir
+  let buildDir ← resolveBuildDir projectDir lakePaths
   let pkgPaths ← discoverPackagePaths projectDir
-  initSearchPath sysroot (buildDir :: pkgPaths)
-  let projectModules ← discoverProjectModules projectDir
+  initSearchPath sysroot (dedupPaths (buildDir :: (lakePaths ++ pkgPaths)))
+  let projectModules ← discoverProjectModulesIn projectDir buildDir
   if projectModules.isEmpty then
     throw <| IO.userError s!"No .olean files found in {buildDir}\nPlease run `lake build` first."
   enableInitializersExecution
   let imports := projectModules.map fun m => { module := m : Import }
   importModules imports {} (loadExts := true)
 
-/-- Check if a type's return type (after peeling `forallE`/`letE`/`mdata` binders)
-    is an IO monad (`IO`, `EIO`, `BaseIO`, or `EST`). -/
-def isIOType : Expr → Bool
-  | .forallE _ _ body _ => isIOType body
-  | .mdata _ body       => isIOType body
-  | .letE _ _ _ body _  => isIOType body
-  | e =>
-    match e.getAppFn with
+private def peelTypeBinders : Expr → Expr
+  | .forallE _ _ body _ => peelTypeBinders body
+  | .mdata _ body       => peelTypeBinders body
+  | .letE _ _ _ body _  => peelTypeBinders body
+  | e                   => e
+
+private def peelBinders : Expr → Expr
+  | .forallE _ _ body _ => peelBinders body
+  | .mdata _ body       => peelBinders body
+  | .letE _ _ _ body _  => peelBinders body
+  | .lam _ _ body _     => peelBinders body
+  | e                   => e
+
+private def isIOBaseName (name : Name) : Bool :=
+  name == `IO || name == `EIO || name == `BaseIO || name == `EST
+
+private def isMonadTransformerName (name : Name) : Bool :=
+  name == `ReaderT || name == `StateT || name == `StateRefT ||
+  name == `StateRefT' || name == `ExceptT || name == `OptionT
+
+private def appArgsAny (f : Expr → Bool) : Expr → Bool
+  | .app fn arg => f arg || appArgsAny f fn
+  | _           => false
+
+private def isIOTypeAux : Nat → Expr → Bool
+  | 0, _ => false
+  | fuel + 1, e =>
+    let body := peelBinders e
+    match body.getAppFn with
     | .const name _ =>
-      name == `IO || name == `EIO || name == `BaseIO || name == `EST
+      if isIOBaseName name then true
+      else if isMonadTransformerName name then
+        appArgsAny (isIOTypeAux fuel) body
+      else false
     | _ => false
+
+/-- Check if a type's return type (after peeling binders) is an IO monad
+    (`IO`, `EIO`, `BaseIO`, `EST`, or a standard monad transformer wrapping one). -/
+def isIOType (e : Expr) : Bool :=
+  isIOTypeAux 16 e
+
+/-- Environment-aware IO type check that also unfolds `abbrev` / type-synonym
+    monad definitions (such as `CoreM`, `MetaM`, `CommandElabM`, or custom
+    `abbrev AppM := ReaderT Ctx IO`) up to `fuel` steps. -/
+def isIOTypeInEnv (env : Environment) (e : Expr) (fuel : Nat := 16) : Bool :=
+  match fuel with
+  | 0 => false
+  | fuel' + 1 =>
+    let body := peelBinders e
+    match body.getAppFn with
+    | .const name _ =>
+      if isIOBaseName name then true
+      else if isMonadTransformerName name then
+        appArgsAny (isIOTypeInEnv env · fuel') body
+      else
+        match env.find? name with
+        | some (.defnInfo di) =>
+          isIOTypeInEnv env (di.value.beta body.getAppArgs) fuel'
+        | _ => false
+    | _ => false
+
+/-- Check if a type's return type is `Type u` / `Sort u` with `u ≠ 0`
+    (identifying type aliases and type families, while keeping `Prop` predicates). -/
+def isTypeLevelType (e : Expr) : Bool :=
+  match peelTypeBinders e with
+  | .sort .zero => false
+  | .sort _     => true
+  | _           => false
 
 /-- Check if `name` is a `where`-block helper sub-definition of another `def`. -/
 private def isWhereHelper (env : Environment) (name : Name) : Bool :=
@@ -305,7 +449,8 @@ private def isAutoGeneratedDef (env : Environment) (name : Name) : Bool :=
 
 /-- Collect all safe project def `(moduleName, defName) -> isIO` entries in a batch.
     Excludes compiler-generated defs, instances, projections, `unsafe` defs (which
-    Lean's kernel forbids theorems from referencing), and `where`-block helper sub-defs. -/
+    Lean's kernel forbids theorems from referencing), `where`-block helper sub-defs,
+    and type-level definitions (`abbrev`/`def` returning `Type u`). -/
 private def collectProjectDefs (env : Environment) (moduleNames : Array Name)
     (batchModuleSet : Lean.NameHashSet) (config : Config)
     (init : Std.HashMap (Name × Name) Bool) : Std.HashMap (Name × Name) Bool :=
@@ -323,41 +468,53 @@ private def collectProjectDefs (env : Environment) (moduleNames : Array Name)
           if di.safety == .unsafe then acc
           else if Lean.Meta.isInstanceCore env di.name then acc
           else if env.isProjectionFn di.name then acc
-          else acc.insert (modName, name) (isIOType di.type)
+          else if isTypeLevelType di.type then acc
+          else acc.insert (modName, name) (isIOTypeInEnv env di.type)
         | _ => acc
     else acc) init
 
-/-- Collect defs referenced by theorem type expressions in a batch. -/
-private def collectCoveredDefs (env : Environment) (moduleNames : Array Name)
+/-- Collect defs referenced by proven theorem type expressions in a batch.
+    Theorems that use `sorry` (or fail `--strict` verification) do not count
+    as covering definitions. -/
+private def collectCoveredDefs (config : Config) (env : Environment) (moduleNames : Array Name)
     (batchModuleSet : Lean.NameHashSet)
     (projectDefs : Std.HashMap (Name × Name) Bool)
-    (init : Std.HashSet (Name × Name)) : Std.HashSet (Name × Name) :=
-  env.const2ModIdx.fold (fun (acc : Std.HashSet (Name × Name)) (name : Name) (modIdx : ModuleIdx) =>
+    (init : Std.HashSet (Name × Name))
+    (axiomCache : AxiomSccState) : Std.HashSet (Name × Name) × AxiomSccState :=
+  env.const2ModIdx.fold (fun (st : Std.HashSet (Name × Name) × AxiomSccState)
+      (name : Name) (modIdx : ModuleIdx) =>
+    let (acc, cache) := st
     if modIdx.toNat < moduleNames.size then
       let modName := moduleNames[modIdx]!
-      if !batchModuleSet.contains modName then acc
-      else if Filter.isExcludedDecl env name then acc
+      if !batchModuleSet.contains modName then st
+      else if Filter.isExcludedDecl env name then st
       else
         match env.find? name with
         | some (.thmInfo ti) =>
-          ti.type.foldConsts acc fun c acc =>
-            match env.const2ModIdx.get? c with
-            | some cModIdx =>
-              if cModIdx.toNat < moduleNames.size then
-                let key := (moduleNames[cModIdx]!, c)
-                if projectDefs.contains key then acc.insert key else acc
-              else acc
-            | none => acc
-        | _ => acc
-    else acc) init
+          let (axiomList, cache) := collectAxiomsCached env name cache
+          if determineStatus config axiomList != .proven then
+            (acc, cache)
+          else
+            let acc' := ti.type.foldConsts acc fun c acc =>
+              match env.const2ModIdx.get? c with
+              | some cModIdx =>
+                if cModIdx.toNat < moduleNames.size then
+                  let key := (moduleNames[cModIdx]!, c)
+                  if projectDefs.contains key then acc.insert key else acc
+                else acc
+              | none => acc
+            (acc', cache)
+        | _ => st
+    else st) (init, axiomCache)
 
 /-- Analyze a project and return results. -/
 unsafe def analyzeProject (config : Config) : IO AnalysisResult := do
   let sysroot ← findSysroot
-  let buildDir ← resolveBuildDir config.projectDir
+  let lakePaths ← discoverLakeSearchPaths config.projectDir
+  let buildDir ← resolveBuildDir config.projectDir lakePaths
   let pkgPaths ← discoverPackagePaths config.projectDir
-  initSearchPath sysroot (buildDir :: pkgPaths)
-  let projectModuleNames ← discoverProjectModules config.projectDir
+  initSearchPath sysroot (dedupPaths (buildDir :: (lakePaths ++ pkgPaths)))
+  let projectModuleNames ← discoverProjectModulesIn config.projectDir buildDir
   if projectModuleNames.isEmpty then
     throw <| IO.userError s!"No .olean files found in {buildDir}\nPlease run `lake build` first."
   enableInitializersExecution
@@ -379,11 +536,12 @@ unsafe def analyzeProject (config : Config) : IO AnalysisResult := do
   -- Process all constants across batches (each batch owns a disjoint subset of project modules)
   let mut processedDecls := initDecls
   let mut projectDefs : Std.HashMap (Name × Name) Bool := {}
+  let mut batchCaches : Array (Array Name × Environment × AxiomSccState) := #[]
   for (batchMods, env) in envBatches do
     let batchModuleSet : Lean.NameHashSet :=
       batchMods.foldl (init := {}) (·.insert ·)
     let moduleNames := env.allImportedModuleNames
-    let (batchDecls, _) := env.const2ModIdx.fold
+    let (batchDecls, axiomCache) := env.const2ModIdx.fold
       (fun (st : Std.HashMap Name (Array DeclInfo) × AxiomSccState)
            (name : Name) (modIdx : ModuleIdx) =>
         let (acc, axiomCache) := st
@@ -404,12 +562,14 @@ unsafe def analyzeProject (config : Config) : IO AnalysisResult := do
                 let (axiomList, axiomCache) := collectAxiomsCached env name axiomCache
                 let rawStatus := determineStatus config axiomList
                 let status := if kind == .ax && rawStatus == .proven then .axiomatic else rawStatus
+                let directSorry := status == .hasSorry && hasDirectSorry env name
                 let decl : DeclInfo := {
-                  name       := name
-                  moduleName := modName
-                  kind       := kind
-                  status     := status
-                  axioms     := axiomList
+                  name        := name
+                  moduleName  := modName
+                  kind        := kind
+                  status      := status
+                  axioms      := axiomList
+                  directSorry := directSorry
                 }
                 let current := acc.getD modName #[]
                 (acc.insert modName (current.push decl), axiomCache)
@@ -418,14 +578,16 @@ unsafe def analyzeProject (config : Config) : IO AnalysisResult := do
       (processedDecls, {})
     processedDecls := batchDecls
     projectDefs := collectProjectDefs env moduleNames batchModuleSet config projectDefs
+    batchCaches := batchCaches.push (batchMods, env, axiomCache)
 
-  -- Collect defs referenced by theorem types across all loaded batches
+  -- Collect defs referenced by proven theorem types across all loaded batches
   let mut coveredDefs : Std.HashSet (Name × Name) := {}
-  for (batchMods, env) in envBatches do
+  for (batchMods, env, axiomCache) in batchCaches do
     let batchModuleSet : Lean.NameHashSet :=
       batchMods.foldl (init := {}) (·.insert ·)
     let moduleNames := env.allImportedModuleNames
-    coveredDefs := collectCoveredDefs env moduleNames batchModuleSet projectDefs coveredDefs
+    let (covered', _) := collectCoveredDefs config env moduleNames batchModuleSet projectDefs coveredDefs axiomCache
+    coveredDefs := covered'
 
   -- Resolve project name
   let realDir ← IO.FS.realPath config.projectDir
@@ -443,8 +605,8 @@ unsafe def analyzeProject (config : Config) : IO AnalysisResult := do
   let modAllCovered : Std.HashMap Name Nat := coveredDefs.fold (init := {}) fun acc (modName, _) =>
     acc.insert modName (acc.getD modName 0 + 1)
 
-  -- Build module results
-  let modules := modulesToLoad.filterMap fun modName =>
+  -- Build module results (sorted deterministically by module name)
+  let modules := (modulesToLoad.filterMap fun modName =>
     match processedDecls.get? modName with
     | some decls =>
       let sorted := decls.qsort (fun a b => toString a.name < toString b.name)
@@ -453,7 +615,7 @@ unsafe def analyzeProject (config : Config) : IO AnalysisResult := do
              defCovered := modPureCovered.getD modName 0,
              allDefTotal := modAllTotal.getD modName 0,
              allDefCovered := modAllCovered.getD modName 0 : ModuleResult }
-    | none => none
+    | none => none).qsort (fun a b => toString a.moduleName < toString b.moduleName)
 
   -- Build uncovered pure and IO defs lists
   let sortDefs (arr : Array DefCoverageInfo) : Array DefCoverageInfo :=

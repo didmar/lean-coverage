@@ -169,22 +169,23 @@ theorem shouldIncludeModule_default (name : Name) :
 theorem shouldIncludeModule_excludeAll_concrete :
     shouldIncludeModule { excludePatterns := #["*"] } (`Foo) = false := by native_decide
 
-/-! ## Report.computeSummary -/
+/-! ## Report.computeSummary & Report.updateSummary -/
 
 theorem computeSummary_empty (p v : String) :
     computeSummary { projectName := p, leanVersion := v, modules := #[] } =
-    { totalDeclarations := 0, proven := 0, sorryCount := 0, trusted := 0, axiomatic := 0 } := by
+    { totalDeclarations := 0, proven := 0, sorryCount := 0, directSorryCount := 0, trusted := 0, axiomatic := 0 } := by
   rfl
 
-theorem computeSummary_step_invariant (acc : Summary) (status : VerificationStatus)
+theorem updateSummary_total_invariant (acc : Summary) (decl : DeclInfo)
     (h : acc.totalDeclarations = acc.proven + acc.sorryCount + acc.trusted + acc.axiomatic) :
-    let acc' := match status with
-      | .proven => { acc with totalDeclarations := acc.totalDeclarations + 1, proven := acc.proven + 1 }
-      | .hasSorry => { acc with totalDeclarations := acc.totalDeclarations + 1, sorryCount := acc.sorryCount + 1 }
-      | .trusted => { acc with totalDeclarations := acc.totalDeclarations + 1, trusted := acc.trusted + 1 }
-      | .axiomatic => { acc with totalDeclarations := acc.totalDeclarations + 1, axiomatic := acc.axiomatic + 1 }
+    let acc' := updateSummary acc decl
     acc'.totalDeclarations = acc'.proven + acc'.sorryCount + acc'.trusted + acc'.axiomatic := by
-  cases status <;> simp_all <;> omega
+  cases hst : decl.status <;> simp [updateSummary, hst] <;> omega
+
+theorem updateSummary_directSorry_le (acc : Summary) (decl : DeclInfo)
+    (h : acc.directSorryCount ≤ acc.sorryCount) :
+    (updateSummary acc decl).directSorryCount ≤ (updateSummary acc decl).sorryCount := by
+  cases hst : decl.status <;> cases hdir : decl.directSorry <;> simp [updateSummary, hst, hdir] <;> omega
 
 /-! ## DeclKind.label -/
 
@@ -194,14 +195,14 @@ theorem label_nonempty (k : DeclKind) : k.label ≠ "" := by
 /-! ## AnalysisResult.defCoverage -/
 
 theorem defCoverage_empty (p v : String) :
-    (AnalysisResult.defCoverage { projectName := p, leanVersion := v, modules := #[] }) = 1.0 := by
+    (AnalysisResult.defCoverage { projectName := p, leanVersion := v, modules := #[] }) = 0.0 := by
   rfl
 
 theorem allDefCoverage_empty (p v : String) :
-    (AnalysisResult.allDefCoverage { projectName := p, leanVersion := v, modules := #[] }) = 1.0 := by
+    (AnalysisResult.allDefCoverage { projectName := p, leanVersion := v, modules := #[] }) = 0.0 := by
   rfl
 
-/-! ## Analysis.isIOType -/
+/-! ## Analysis.isIOType, isIOTypeInEnv, isTypeLevelType -/
 
 theorem isIOType_io :
     isIOType (.app (.const `IO []) (.const `Unit [])) = true := by decide
@@ -212,8 +213,34 @@ theorem isIOType_forall_io :
 theorem isIOType_baseIO :
     isIOType (.app (.const `BaseIO []) (.const `Nat [])) = true := by decide
 
+theorem isIOType_readerT_io :
+    isIOType (.app (.app (.app (.const `ReaderT []) (.const `Nat [])) (.const `IO [])) (.const `Unit [])) = true := by decide
+
+theorem isIOType_stateT_id_false :
+    isIOType (.app (.app (.app (.const `StateT []) (.const `Nat [])) (.const `Id [])) (.const `Bool [])) = false := by decide
+
 theorem isIOType_nat_false :
     isIOType (.const `Nat []) = false := by decide
+
+theorem isIOTypeInEnv_zero_fuel (env : Environment) (e : Expr) :
+    isIOTypeInEnv env e 0 = false := by
+  rfl
+
+theorem isIOTypeInEnv_io (env : Environment) (fuel : Nat) :
+    isIOTypeInEnv env (.app (.const `IO []) (.const `Unit [])) (fuel + 1) = true := by
+  rfl
+
+theorem isTypeLevelType_type :
+    isTypeLevelType (.sort (.succ .zero)) = true := by decide
+
+theorem isTypeLevelType_arrow_type :
+    isTypeLevelType (.forallE `α (.sort (.succ .zero)) (.sort (.succ .zero)) .default) = true := by decide
+
+theorem isTypeLevelType_prop_false :
+    isTypeLevelType (.sort .zero) = false := by decide
+
+theorem isTypeLevelType_nat_false :
+    isTypeLevelType (.const `Nat []) = false := by decide
 
 /-! ## Toolchain.extractVersion -/
 
@@ -234,7 +261,7 @@ theorem statusLabel_nonempty (s : VerificationStatus) : s.label ≠ "" := by
 /-! ## Summary.coverage -/
 
 theorem summaryCoverage_empty :
-    Summary.coverage { totalDeclarations := 0, proven := 0, sorryCount := 0, trusted := 0, axiomatic := 0 } = 1.0 := by
+    Summary.coverage { totalDeclarations := 0, proven := 0, sorryCount := 0, directSorryCount := 0, trusted := 0, axiomatic := 0 } = 0.0 := by
   rfl
 
 /-! ## Filter.matchesAnyPattern -/
@@ -249,13 +276,17 @@ theorem matchesAnyPattern_match_concrete :
 theorem matchesAnyPattern_noMatch_concrete :
     matchesAnyPattern #["Foo.*"] `Bar.Baz = false := by native_decide
 
-/-! ## Report.formatPercent -/
+/-! ## Report.formatPercent & Report.formatRatio -/
 
 theorem formatPercent_zero : formatPercent 0.0 = "0.0%" := by native_decide
 
 theorem formatPercent_one : formatPercent 1.0 = "100.0%" := by native_decide
 
 theorem formatPercent_half : formatPercent 0.5 = "50.0%" := by native_decide
+
+theorem formatRatio_zero_total (covered : Nat) (lbl : String) :
+    formatRatio covered 0 lbl = lbl := by
+  rfl
 
 /-! ## Cli.parseArgs -/
 
@@ -275,5 +306,13 @@ theorem parseArgs_invalidFormat :
 
 theorem parseArgs_invalidMinCoverage :
     (match parseArgs ["--min-coverage", "80%"] with | .error _ => true | _ => false) = true := by native_decide
+
+theorem parseArgs_minDefCoverage :
+    (match parseArgs ["--min-def-coverage", "0.8"] with
+     | .ok (.run cfg) => cfg.minDefCoverage.isSome
+     | _ => false) = true := by native_decide
+
+theorem parseArgs_invalidMinDefCoverage :
+    (match parseArgs ["--min-def-coverage", "1.5"] with | .error _ => true | _ => false) = true := by native_decide
 
 end LeanCoverageTest.Proofs

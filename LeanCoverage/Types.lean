@@ -59,11 +59,12 @@ instance : ToString VerificationStatus := ⟨VerificationStatus.label⟩
 end VerificationStatus
 
 structure DeclInfo where
-  name       : Lean.Name
-  moduleName : Lean.Name
-  kind       : DeclKind
-  status     : VerificationStatus
-  axioms     : Array Lean.Name
+  name        : Lean.Name
+  moduleName  : Lean.Name
+  kind        : DeclKind
+  status      : VerificationStatus
+  axioms      : Array Lean.Name
+  directSorry : Bool := false
   deriving Repr
 
 structure ModuleResult where
@@ -95,11 +96,11 @@ structure AnalysisResult where
 namespace AnalysisResult
 
 def defCoverage (r : AnalysisResult) : Float :=
-  if r.defCovTotal == 0 then 1.0
+  if r.defCovTotal == 0 then 0.0
   else Float.ofNat r.defCovCovered / Float.ofNat r.defCovTotal
 
 def allDefCoverage (r : AnalysisResult) : Float :=
-  if r.allDefCovTotal == 0 then 1.0
+  if r.allDefCovTotal == 0 then 0.0
   else Float.ofNat r.allDefCovCovered / Float.ofNat r.allDefCovTotal
 
 end AnalysisResult
@@ -108,6 +109,7 @@ structure Summary where
   totalDeclarations : Nat
   proven            : Nat
   sorryCount        : Nat
+  directSorryCount  : Nat := 0
   trusted           : Nat
   axiomatic         : Nat
   deriving Repr
@@ -116,7 +118,7 @@ namespace Summary
 
 def coverage (s : Summary) : Float :=
   let total := s.proven + s.sorryCount + s.trusted + s.axiomatic
-  if total == 0 then 1.0
+  if total == 0 then 0.0
   else Float.ofNat s.proven / Float.ofNat total
 
 end Summary
@@ -124,6 +126,7 @@ end Summary
 structure Config where
   format           : OutputFormat := .terminal
   minCoverage      : Option Float := none
+  minDefCoverage   : Option Float := none
   includeDefs      : Bool := false
   includeInstances : Bool := false
   includeOpaques   : Bool := false

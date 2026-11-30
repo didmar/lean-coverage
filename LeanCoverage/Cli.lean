@@ -18,7 +18,8 @@ FLAGS:
   -h, --help                         Print this help message
   -v, --version                      Print version
   --format <terminal|json|oneline>   Output format (default: terminal)
-  --min-coverage <0.0-1.0>           Minimum coverage threshold; exit 1 if below
+  --min-coverage <0.0-1.0>           Minimum proof coverage threshold; exit 1 if below
+  --min-def-coverage <0.0-1.0>       Minimum pure definition coverage threshold; exit 1 if below
   --include <list>                   Extra declaration types: defs,instances,opaques (comma-separated)
   --strict                           Classify native_decide as trusted and user axioms as axiomatic
   --module <patterns>                Only analyze modules matching glob patterns (comma-separated)
@@ -73,6 +74,15 @@ private def applyFlagValue (cfg : Config) (flag val : String) : Except String Co
         .error s!"Invalid --min-coverage value '{val}': expected a number between 0.0 and 1.0"
     | none =>
       .error s!"Invalid --min-coverage value '{val}': expected a number between 0.0 and 1.0"
+  | "--min-def-coverage" =>
+    match parseFloat? val with
+    | some v =>
+      if v.isFinite && 0.0 <= v && v <= 1.0 then
+        .ok { cfg with minDefCoverage := some v }
+      else
+        .error s!"Invalid --min-def-coverage value '{val}': expected a number between 0.0 and 1.0"
+    | none =>
+      .error s!"Invalid --min-def-coverage value '{val}': expected a number between 0.0 and 1.0"
   | "--include" => do
     let mut cfg := cfg
     for raw in val.splitOn "," do
@@ -109,8 +119,8 @@ where
         match applyFlagValue cfg flag val with
         | .ok cfg' => go rest cfg'
         | .error e => .error e
-      else if arg == "--format" || arg == "--min-coverage" || arg == "--include" ||
-              arg == "--module" || arg == "--exclude-module" || arg == "--project" then
+      else if arg == "--format" || arg == "--min-coverage" || arg == "--min-def-coverage" ||
+              arg == "--include" || arg == "--module" || arg == "--exclude-module" || arg == "--project" then
         match rest with
         | val :: rest' =>
           match applyFlagValue cfg arg val with
@@ -137,13 +147,25 @@ unsafe def runCli (args : List String) : IO UInt32 := do
     let result ← Analysis.analyzeProject config
     let summary := Report.computeSummary result
     Report.printReport config result summary
-    match config.minCoverage with
-    | some threshold =>
-      if summary.coverage < threshold then
+    let mut failed := false
+    if let some threshold := config.minCoverage then
+      if summary.totalDeclarations == 0 && threshold > 0.0 then
         if config.format == .terminal then
-          IO.eprintln s!"Coverage {Report.formatPercent summary.coverage} is below threshold {Report.formatPercent threshold}"
-        return 1
-      else return 0
-    | none => return 0
+          IO.eprintln s!"No analyzed declarations found (0 declarations); cannot meet --min-coverage {Report.formatPercent threshold}"
+        failed := true
+      else if summary.coverage < threshold then
+        if config.format == .terminal then
+          IO.eprintln s!"Proof coverage {Report.formatPercent summary.coverage} is below threshold {Report.formatPercent threshold}"
+        failed := true
+    if let some defThreshold := config.minDefCoverage then
+      if result.defCovTotal == 0 && defThreshold > 0.0 then
+        if config.format == .terminal then
+          IO.eprintln s!"No pure definitions found (0 pure definitions); cannot meet --min-def-coverage {Report.formatPercent defThreshold}"
+        failed := true
+      else if result.defCoverage < defThreshold then
+        if config.format == .terminal then
+          IO.eprintln s!"Definition coverage {Report.formatPercent result.defCoverage} is below threshold {Report.formatPercent defThreshold}"
+        failed := true
+    return if failed then 1 else 0
 
 end LeanCoverage

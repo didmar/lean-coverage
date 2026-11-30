@@ -675,6 +675,235 @@ private unsafe def testPureVsAllDefCoverage : IO Bool := do
 
   return ok
 
+/-- Tests for direct vs. transitive `sorry` reporting. -/
+private unsafe def testDirectVsTransitiveSorry : IO Bool := do
+  IO.println "Running: testDirectVsTransitiveSorry"
+  let projDir ← buildFixture "direct_vs_transitive_sorry" [
+    (`SorryChain,
+      "theorem leaf_sorry : 1 = 2 := by sorry\n" ++
+      "theorem mid_uses_leaf : 1 = 2 := leaf_sorry\n" ++
+      "theorem top_uses_mid : 2 = 1 := mid_uses_leaf.symm\n" ++
+      "theorem good_thm : 1 = 1 := rfl\n")
+  ]
+  let mut ok := true
+  let hasSubstr (s sub : String) : Bool := (s.splitOn sub).length > 1
+  match ← runCliJson #["--project", projDir.toString] with
+  | .error e =>
+    ok := (← assertTrue "CLI --format json succeeds on direct_vs_transitive_sorry" false e) && ok
+  | .ok json =>
+    let summary := json.getObjValD "summary"
+    let sry := (summary.getObjValAs? Nat "sorry").toOption
+    let direct := (summary.getObjValAs? Nat "directSorry").toOption
+    let trans := (summary.getObjValAs? Nat "transitiveSorry").toOption
+    let directArr := match json.getObjValD "directSorryDeclarations" with
+      | .arr a => a.filterMap fun (j : Lean.Json) => j.getStr?.toOption
+      | _ => #[]
+    let transArr := match json.getObjValD "transitiveSorryDeclarations" with
+      | .arr a => a.filterMap fun (j : Lean.Json) => j.getStr?.toOption
+      | _ => #[]
+    ok := (← assertTrue "summary reports 3 sorry (1 direct, 2 transitive)"
+      (sry == some 3 && direct == some 1 && trans == some 2)
+      s!"got sorry={repr sry}, direct={repr direct}, trans={repr trans}") && ok
+    ok := (← assertTrue "directSorryDeclarations is [leaf_sorry]"
+      (directArr == #["leaf_sorry"]) s!"got {repr directArr}") && ok
+    ok := (← assertTrue "transitiveSorryDeclarations contains mid_uses_leaf and top_uses_mid"
+      (transArr.size == 2 && transArr.contains "mid_uses_leaf" && transArr.contains "top_uses_mid")
+      s!"got {repr transArr}") && ok
+
+  let termOut ← runCliSubproc #["--project", projDir.toString, "--format", "terminal"]
+  ok := (← assertTrue "terminal output separates direct and transitive sorry sections"
+    (hasSubstr termOut.stdout "Declarations with direct sorry (1):" &&
+     hasSubstr termOut.stdout "Declarations transitively depending on sorry (2):")
+    s!"stdout:\n{termOut.stdout}") && ok
+
+  let lineOut ← runCliSubproc #["--project", projDir.toString, "--format", "oneline"]
+  ok := (← assertTrue "oneline output shows (1 direct, 2 transitive)"
+    (hasSubstr lineOut.stdout "3 sorry (1 direct, 2 transitive)")
+    s!"stdout:\n{lineOut.stdout}") && ok
+
+  return ok
+
+/-- Tests that `sorry`'d theorems (and under `--strict`, `native_decide`/axiomatic theorems)
+    do not count toward definition coverage. -/
+private unsafe def testSorryTheoremDoesNotCoverDef : IO Bool := do
+  IO.println "Running: testSorryTheoremDoesNotCoverDef"
+  let projDir ← buildFixture "sorry_no_def_cov" [
+    (`NoFakeCov,
+      "def foo (n : Nat) : Nat := n + 1\n" ++
+      "def bar (n : Nat) : Nat := n + 2\n" ++
+      "def baz (n : Nat) : Nat := n + 3\n" ++
+      "theorem foo_proven : foo 0 = 1 := rfl\n" ++
+      "theorem bar_sorry : bar 0 = 2 := by sorry\n" ++
+      "theorem baz_native : baz 0 = 3 := by native_decide\n")
+  ]
+  let mut ok := true
+  match ← runCliJson #["--project", projDir.toString] with
+  | .error e =>
+    ok := (← assertTrue "CLI succeeds in default mode" false e) && ok
+  | .ok json =>
+    let summary := json.getObjValD "summary"
+    let cov := (summary.getObjValAs? Nat "defCovCovered").toOption
+    let tot := (summary.getObjValAs? Nat "defCovTotal").toOption
+    let uncovered := jsonUncoveredNames json
+    ok := (← assertTrue "default mode: sorry theorem does not cover `bar` (2/3 covered)"
+      (cov == some 2 && tot == some 3 && uncovered == #["bar"])
+      s!"got {repr cov}/{repr tot}, uncovered={repr uncovered}") && ok
+
+  match ← runCliJson #["--project", projDir.toString, "--strict"] with
+  | .error e =>
+    ok := (← assertTrue "CLI succeeds in --strict mode" false e) && ok
+  | .ok json =>
+    let summary := json.getObjValD "summary"
+    let cov := (summary.getObjValAs? Nat "defCovCovered").toOption
+    let tot := (summary.getObjValAs? Nat "defCovTotal").toOption
+    let uncovered := jsonUncoveredNames json
+    ok := (← assertTrue "--strict mode: neither sorry nor native_decide covers defs (1/3 covered)"
+      (cov == some 1 && tot == some 3 && uncovered.contains "bar" && uncovered.contains "baz")
+      s!"got {repr cov}/{repr tot}, uncovered={repr uncovered}") && ok
+
+  return ok
+
+/-- Tests that `lean-coverage` uses Lake's `LEAN_PATH` to resolve local path dependencies
+    outside `.lake/packages`. -/
+private unsafe def testLakeLocalPathDep : IO Bool := do
+  IO.println "Running: testLakeLocalPathDep"
+  let base : System.FilePath := "/tmp/opencode/lean-coverage-test/path_dep_workspace"
+  let depDir := base / "dep_lib"
+  let appDir := base / "app_pkg"
+  if ← base.pathExists then IO.FS.removeDirAll base
+  IO.FS.createDirAll depDir
+  IO.FS.createDirAll appDir
+
+  IO.FS.writeFile (depDir / "lakefile.lean")
+    "import Lake\nopen Lake DSL\npackage «dep_lib»\n@[default_target] lean_lib DepLib\n"
+  IO.FS.writeFile (depDir / "DepLib.lean")
+    "def depAdd (n : Nat) : Nat := n + 10\n"
+
+  IO.FS.writeFile (appDir / "lakefile.lean")
+    "import Lake\nopen Lake DSL\npackage «app_pkg»\nrequire «dep_lib» from \"../dep_lib\"\n@[default_target] lean_lib AppPkg\n"
+  IO.FS.writeFile (appDir / "AppPkg.lean")
+    "import DepLib\ndef appFn (n : Nat) : Nat := depAdd n\ntheorem appFn_zero : appFn 0 = 10 := rfl\n"
+
+  let buildOut ← IO.Process.output {
+    cmd := "lake"
+    args := #["build"]
+    cwd := some appDir
+    env := #[("LEAN_PATH", none)]
+  }
+  if buildOut.exitCode != 0 then
+    throw <| IO.userError s!"Failed to lake build path_dep_workspace:\n{buildOut.stdout}\n{buildOut.stderr}"
+
+  let mut ok := true
+  match ← runCliJson #["--project", appDir.toString] with
+  | .error e =>
+    ok := (← assertTrue "CLI succeeds on Lake project with local path dependency" false e) && ok
+  | .ok json =>
+    let summary := json.getObjValD "summary"
+    let proven := (summary.getObjValAs? Nat "proven").toOption
+    let defCov := (summary.getObjValAs? Nat "defCovCovered").toOption
+    let defTot := (summary.getObjValAs? Nat "defCovTotal").toOption
+    ok := (← assertTrue "local path dependency project reports 1 proven theorem and 1/1 def cov"
+      (proven == some 1 && defCov == some 1 && defTot == some 1)
+      s!"got proven={repr proven}, def={repr defCov}/{repr defTot}") && ok
+
+  return ok
+
+/-- Tests improved IO monad stack detection (`StateT _ IO`, `CoreM`, custom `abbrev AppM`)
+    and exclusion of type-level definitions (`abbrev TodoId := Nat`, `Type → Type`) while
+    retaining `Prop` predicates. -/
+private unsafe def testMonadStacksAndTypeAliases : IO Bool := do
+  IO.println "Running: testMonadStacksAndTypeAliases"
+  let projDir ← buildFixture "monads_and_types" [
+    (`MonadMod,
+      "import Lean\n" ++
+      "abbrev TodoId := Nat\n" ++
+      "def MyBox (α : Type) : Type := List α\n" ++
+      "def isPositive (n : Nat) : Prop := n > 0\n" ++
+      "abbrev AppM := ReaderT Nat IO\n" ++
+      "def runApp : AppM Unit := pure ()\n" ++
+      "def runStateIO : StateT Nat IO Unit := pure ()\n" ++
+      "def runCore : Lean.CoreM Nat := pure 0\n" ++
+      "def pureState : StateM Nat Bool := pure true\n" ++
+      "theorem isPositive_one : isPositive 1 := Nat.zero_lt_one\n")
+  ]
+  let mut ok := true
+  match ← runCliJson #["--project", projDir.toString] with
+  | .error e =>
+    ok := (← assertTrue "CLI succeeds on monads_and_types fixture" false e) && ok
+  | .ok json =>
+    let summary := json.getObjValD "summary"
+    let pureCov := (summary.getObjValAs? Nat "defCovCovered").toOption
+    let pureTot := (summary.getObjValAs? Nat "defCovTotal").toOption
+    let allCov := (summary.getObjValAs? Nat "allDefCovCovered").toOption
+    let allTot := (summary.getObjValAs? Nat "allDefCovTotal").toOption
+    let uncovered := jsonUncoveredNames json
+    let uncoveredIO := match json.getObjValD "uncoveredIODefinitions" with
+      | .arr a => a.filterMap fun (item : Lean.Json) => (item.getObjValAs? String "name").toOption
+      | _ => #[]
+    ok := (← assertTrue "pure defs are 1/2 (isPositive covered, pureState uncovered; type aliases & IO stacks excluded)"
+      (pureCov == some 1 && pureTot == some 2 && uncovered == #["pureState"])
+      s!"got pure={repr pureCov}/{repr pureTot}, uncovered={repr uncovered}") && ok
+    ok := (← assertTrue "all safe defs are 1/5 (2 pure + 3 IO: runApp, runCore, runStateIO)"
+      (allCov == some 1 && allTot == some 5 && uncoveredIO.size == 3 &&
+       uncoveredIO.contains "runApp" && uncoveredIO.contains "runStateIO" && uncoveredIO.contains "runCore")
+      s!"got all={repr allCov}/{repr allTot}, uncoveredIO={repr uncoveredIO}") && ok
+
+  return ok
+
+/-- Tests `--min-def-coverage` validation/gating and honest handling of 0-theorem / 0-def projects. -/
+private unsafe def testMinDefCoverageAndZeroTheoremRepo : IO Bool := do
+  IO.println "Running: testMinDefCoverageAndZeroTheoremRepo"
+  let zeroThmDir ← buildFixture "zero_theorems" [
+    (`OnlyDefs,
+      "def f (n : Nat) : Nat := n + 1\n" ++
+      "def g (n : Nat) : Nat := n + 2\n")
+  ]
+  let mut ok := true
+  let hasSubstr (s sub : String) : Bool := (s.splitOn sub).length > 1
+
+  match ← runCliJson #["--project", zeroThmDir.toString] with
+  | .error e =>
+    ok := (← assertTrue "CLI succeeds on 0-theorem fixture" false e) && ok
+  | .ok json =>
+    let summary := json.getObjValD "summary"
+    let cov := (summary.getObjValAs? String "coverage").toOption
+    let defCov := (summary.getObjValAs? String "defCoverage").toOption
+    ok := (← assertTrue "0-theorem project reports coverage = \"N/A\" and defCoverage = \"0.0%\""
+      (cov == some "N/A" && defCov == some "0.0%")
+      s!"got coverage={repr cov}, defCoverage={repr defCov}") && ok
+
+  let onelineOut ← runCliSubproc #["--project", zeroThmDir.toString, "--format", "oneline"]
+  ok := (← assertTrue "0-theorem oneline shows 0/0 declarations proven (N/A)"
+    (hasSubstr onelineOut.stdout "0/0 declarations proven (N/A)")
+    s!"stdout:\n{onelineOut.stdout}") && ok
+
+  let failMinCov ← runCliSubproc #["--project", zeroThmDir.toString, "--min-coverage", "0.5"]
+  ok := (← assertTrue "0-theorem project fails --min-coverage 0.5 (exit 1)"
+    (failMinCov.exitCode == 1) s!"got exit code {failMinCov.exitCode}") && ok
+
+  let passZeroMinCov ← runCliSubproc #["--project", zeroThmDir.toString, "--min-coverage", "0.0"]
+  ok := (← assertTrue "0-theorem project passes --min-coverage 0.0 (exit 0)"
+    (passZeroMinCov.exitCode == 0) s!"got exit code {passZeroMinCov.exitCode}") && ok
+
+  let failMinDef ← runCliSubproc #["--project", zeroThmDir.toString, "--min-def-coverage", "0.5"]
+  ok := (← assertTrue "0-theorem project fails --min-def-coverage 0.5 (exit 1)"
+    (failMinDef.exitCode == 1) s!"got exit code {failMinDef.exitCode}") && ok
+
+  for bad in ["abc", "80%", "1.5", "-0.1"] do
+    let badOut ← runCliSubproc #["--min-def-coverage", bad, "--format", "oneline"]
+    ok := (← assertTrue s!"--min-def-coverage {repr bad} fails with exit code 2"
+      (badOut.exitCode == 2) s!"got exit code {badOut.exitCode}") && ok
+
+  let passSelfDef ← runCliSubproc #["--min-def-coverage", "0.9", "--format", "oneline"]
+  ok := (← assertTrue "lean-coverage passes --min-def-coverage 0.9 (exit 0)"
+    (passSelfDef.exitCode == 0) s!"got exit code {passSelfDef.exitCode}") && ok
+
+  let failSelfDef ← runCliSubproc #["--min-def-coverage", "1.0", "--format", "oneline"]
+  ok := (← assertTrue "lean-coverage fails --min-def-coverage 1.0 (exit 1)"
+    (failSelfDef.exitCode == 1) s!"got exit code {failSelfDef.exitCode}") && ok
+
+  return ok
+
 unsafe def main : IO UInt32 := do
   let mut ok := true
   ok := (← testEnvExtensionsLoaded) && ok
@@ -693,6 +922,11 @@ unsafe def main : IO UInt32 := do
   ok := (← testStaleOleanIgnored) && ok
   ok := (← testCrossToolchainProject) && ok
   ok := (← testPureVsAllDefCoverage) && ok
+  ok := (← testDirectVsTransitiveSorry) && ok
+  ok := (← testSorryTheoremDoesNotCoverDef) && ok
+  ok := (← testLakeLocalPathDep) && ok
+  ok := (← testMonadStacksAndTypeAliases) && ok
+  ok := (← testMinDefCoverageAndZeroTheoremRepo) && ok
   if ok then
     IO.println "\nAll integration tests passed."
     return 0
