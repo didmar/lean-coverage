@@ -1,0 +1,210 @@
+name: 'Lean Coverage'
+description: 'Analyze proof coverage and definition coverage for Lean 4 projects'
+author: 'didmar'
+
+branding:
+  icon: 'check-circle'
+  color: 'green'
+
+inputs:
+  project:
+    description: 'Path to the Lean 4 project directory'
+    required: false
+    default: '.'
+  format:
+    description: 'Output format: terminal, json, or oneline'
+    required: false
+    default: 'terminal'
+  strict:
+    description: 'Classify native_decide as trusted and user axioms as axiomatic'
+    required: false
+    default: 'false'
+  min-coverage:
+    description: 'Minimum proof coverage threshold (0.0-1.0); fail step if below'
+    required: false
+    default: ''
+  min-def-coverage:
+    description: 'Minimum pure definition coverage threshold (0.0-1.0); fail step if below'
+    required: false
+    default: ''
+  include:
+    description: 'Extra declaration types to include (comma-separated: defs,instances,opaques)'
+    required: false
+    default: ''
+  module:
+    description: 'Only analyze modules matching glob patterns (comma-separated)'
+    required: false
+    default: ''
+  exclude-module:
+    description: 'Exclude modules matching glob patterns (comma-separated)'
+    required: false
+    default: ''
+  summary:
+    description: 'Write a Markdown summary to GITHUB_STEP_SUMMARY'
+    required: false
+    default: 'true'
+
+outputs:
+  proof-coverage:
+    description: 'Proof coverage percentage (e.g. "100.0%" or "N/A")'
+    value: ${{ steps.run.outputs.proof-coverage }}
+  def-coverage:
+    description: 'Pure definition coverage percentage (e.g. "95.2%" or "N/A")'
+    value: ${{ steps.run.outputs.def-coverage }}
+  all-def-coverage:
+    description: 'All-definition coverage percentage including IO defs (e.g. "83.3%" or "N/A")'
+    value: ${{ steps.run.outputs.all-def-coverage }}
+  proven:
+    description: 'Number of proven declarations'
+    value: ${{ steps.run.outputs.proven }}
+  total:
+    description: 'Total number of analyzed declarations'
+    value: ${{ steps.run.outputs.total }}
+  sorry:
+    description: 'Number of declarations depending on sorry'
+    value: ${{ steps.run.outputs.sorry }}
+  direct-sorry:
+    description: 'Number of declarations directly containing sorry'
+    value: ${{ steps.run.outputs.direct-sorry }}
+  json-file:
+    description: 'Path to the full JSON report file'
+    value: ${{ steps.run.outputs.json-file }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Build lean-coverage for project toolchain
+      id: build
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_PROJECT: ${{ inputs.project }}
+      run: |
+        set -euo pipefail
+        BUILD_DIR="${RUNNER_TEMP}/lean-coverage-build"
+        rm -rf "$BUILD_DIR"
+        mkdir -p "$BUILD_DIR"
+
+        cp "$ACTION_PATH/lakefile.lean" "$BUILD_DIR/"
+        cp "$ACTION_PATH/LeanCoverage.lean" "$BUILD_DIR/"
+        cp "$ACTION_PATH/Main.lean" "$BUILD_DIR/"
+        cp -r "$ACTION_PATH/LeanCoverage" "$BUILD_DIR/"
+
+        if [ -f "$INPUT_PROJECT/lean-toolchain" ]; then
+          cp "$INPUT_PROJECT/lean-toolchain" "$BUILD_DIR/lean-toolchain"
+        else
+          cp "$ACTION_PATH/lean-toolchain" "$BUILD_DIR/lean-toolchain"
+        fi
+
+        echo "Building lean-coverage with toolchain: $(tr -d '\r\n' < "$BUILD_DIR/lean-toolchain")"
+        (
+          cd "$BUILD_DIR"
+          unset LEAN_PATH LAKE_HOME LAKE_CACHE_DIR
+          lake build lean-coverage
+        )
+        echo "bin=${BUILD_DIR}/.lake/build/bin/lean-coverage" >> "$GITHUB_OUTPUT"
+        echo "home=${BUILD_DIR}" >> "$GITHUB_OUTPUT"
+
+    - name: Run lean-coverage
+      id: run
+      shell: bash
+      env:
+        LC_BIN: ${{ steps.build.outputs.bin }}
+        LEAN_COVERAGE_HOME: ${{ steps.build.outputs.home }}
+        INPUT_PROJECT: ${{ inputs.project }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_MIN_COVERAGE: ${{ inputs.min-coverage }}
+        INPUT_MIN_DEF_COVERAGE: ${{ inputs.min-def-coverage }}
+        INPUT_INCLUDE: ${{ inputs.include }}
+        INPUT_MODULE: ${{ inputs.module }}
+        INPUT_EXCLUDE_MODULE: ${{ inputs.exclude-module }}
+        INPUT_SUMMARY: ${{ inputs.summary }}
+      run: |
+        set -euo pipefail
+
+        BASE_ARGS=(--project "$INPUT_PROJECT")
+        if [ "$INPUT_STRICT" = "true" ]; then
+          BASE_ARGS+=(--strict)
+        fi
+        if [ -n "$INPUT_INCLUDE" ]; then
+          BASE_ARGS+=(--include "$INPUT_INCLUDE")
+        fi
+        if [ -n "$INPUT_MODULE" ]; then
+          BASE_ARGS+=(--module "$INPUT_MODULE")
+        fi
+        if [ -n "$INPUT_EXCLUDE_MODULE" ]; then
+          BASE_ARGS+=(--exclude-module "$INPUT_EXCLUDE_MODULE")
+        fi
+
+        CHECK_ARGS=("${BASE_ARGS[@]}" --format "$INPUT_FORMAT")
+        if [ -n "$INPUT_MIN_COVERAGE" ]; then
+          CHECK_ARGS+=(--min-coverage "$INPUT_MIN_COVERAGE")
+        fi
+        if [ -n "$INPUT_MIN_DEF_COVERAGE" ]; then
+          CHECK_ARGS+=(--min-def-coverage "$INPUT_MIN_DEF_COVERAGE")
+        fi
+
+        JSON_FILE="${RUNNER_TEMP}/lean-coverage-report.json"
+        REPORT_FILE="${RUNNER_TEMP}/lean-coverage-output.txt"
+
+        set +e
+        if [ "$INPUT_FORMAT" = "json" ]; then
+          "$LC_BIN" "${CHECK_ARGS[@]}" | tee "$JSON_FILE"
+          STATUS=${PIPESTATUS[0]}
+        else
+          "$LC_BIN" "${CHECK_ARGS[@]}" | tee "$REPORT_FILE"
+          STATUS=${PIPESTATUS[0]}
+          "$LC_BIN" "${BASE_ARGS[@]}" --format json > "$JSON_FILE" 2>/dev/null || true
+        fi
+        set -e
+
+        if [ -s "$JSON_FILE" ] && jq -e '.summary' "$JSON_FILE" >/dev/null 2>&1; then
+          PROOF_COV=$(jq -r '.summary.coverage' "$JSON_FILE")
+          DEF_COV=$(jq -r '.summary.defCoverage' "$JSON_FILE")
+          ALL_DEF_COV=$(jq -r '.summary.allDefCoverage' "$JSON_FILE")
+          PROVEN=$(jq -r '.summary.proven' "$JSON_FILE")
+          TOTAL=$(jq -r '.summary.totalDeclarations' "$JSON_FILE")
+          SORRY=$(jq -r '.summary.sorry' "$JSON_FILE")
+          DIRECT_SORRY=$(jq -r '.summary.directSorry' "$JSON_FILE")
+          DEF_COVERED=$(jq -r '.summary.defCovCovered' "$JSON_FILE")
+          DEF_TOTAL=$(jq -r '.summary.defCovTotal' "$JSON_FILE")
+          ALL_DEF_COVERED=$(jq -r '.summary.allDefCovCovered' "$JSON_FILE")
+          ALL_DEF_TOTAL=$(jq -r '.summary.allDefCovTotal' "$JSON_FILE")
+
+          {
+            echo "proof-coverage=${PROOF_COV}"
+            echo "def-coverage=${DEF_COV}"
+            echo "all-def-coverage=${ALL_DEF_COV}"
+            echo "proven=${PROVEN}"
+            echo "total=${TOTAL}"
+            echo "sorry=${SORRY}"
+            echo "direct-sorry=${DIRECT_SORRY}"
+            echo "json-file=${JSON_FILE}"
+          } >> "$GITHUB_OUTPUT"
+
+          if [ "$INPUT_SUMMARY" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### lean-coverage report"
+              echo ""
+              echo "| Metric | Result |"
+              echo "|--------|--------|"
+              echo "| Proof coverage | **${PROOF_COV}** (${PROVEN}/${TOTAL} proven, ${SORRY} sorry, ${DIRECT_SORRY} direct) |"
+              echo "| Pure def coverage | **${DEF_COV}** (${DEF_COVERED}/${DEF_TOTAL}) |"
+              if [ "$ALL_DEF_TOTAL" -gt "$DEF_TOTAL" ]; then
+                echo "| All def coverage | **${ALL_DEF_COV}** (${ALL_DEF_COVERED}/${ALL_DEF_TOTAL}) |"
+              fi
+              if [ -s "$REPORT_FILE" ] && [ "$INPUT_FORMAT" = "terminal" ]; then
+                echo ""
+                echo "<details><summary>Full terminal report</summary>"
+                echo ""
+                echo '```text'
+                cat "$REPORT_FILE"
+                echo '```'
+                echo "</details>"
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+        fi
+
+        exit "$STATUS"

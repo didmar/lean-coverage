@@ -42,6 +42,36 @@ Existing ecosystem tools serve different purposes:
 
 ## Quick start
 
+### Option 1: Standalone CLI install (recommended — no `lakefile.lean` changes)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/didmar/lean-coverage/main/scripts/install.sh | sh
+```
+
+Then run `lean-coverage` in any built Lean 4 project (even if it uses a different `lean-toolchain` — `lean-coverage` automatically builds and caches a matching runner via `elan`):
+
+```bash
+lake build
+lean-coverage
+```
+
+### Option 2: GitHub Action (no `lakefile.lean` changes)
+
+```yaml
+- uses: actions/checkout@v7
+- uses: leanprover/lean-action@v1
+  with:
+    auto-config: false
+    build: true
+- uses: didmar/lean-coverage@main
+  with:
+    strict: true
+    min-coverage: '1.0'
+    min-def-coverage: '0.8'
+```
+
+### Option 3: Lake dependency
+
 Add to your `lakefile.lean`:
 
 ```lean
@@ -56,13 +86,13 @@ lake update
 lake exe lean-coverage
 ```
 
-Or point at any Lean 4 project directory (even one using a different `lean-toolchain` — `lean-coverage` automatically builds and caches a matching runner via `elan`):
+Or point at any Lean 4 project directory:
 
 ```bash
-lake exe lean-coverage --project /path/to/my-lean-project
+lean-coverage --project /path/to/my-lean-project
 ```
 
-`lean-coverage` has zero external Lake dependencies, so it can also be required directly from projects on other Lean 4 versions (tested across Lean 4.25–4.36).
+`lean-coverage` has zero external Lake dependencies and is tested across Lean 4.20–4.36.
 
 ## Output formats
 
@@ -71,50 +101,70 @@ lake exe lean-coverage --project /path/to/my-lean-project
 ```
 lean-coverage report: my-project
 
-Module                                   Total  Proven   Sorry Proof Cov   Def Cov
-──────────────────────────────────────────────────────────────────────────────────
-MyProject.Core                              10      10       0    100.0%     80.0%
-MyProject.Proofs                             8       6       2     75.0%    100.0%
-MyProject.Utils                              0       0       0    100.0%      0.0%
-──────────────────────────────────────────────────────────────────────────────────
-TOTAL                                       18      16       2     88.9%     62.5%
+Module                                     Total  Proven   Sorry Proof Cov     Def Cov (All)
+────────────────────────────────────────────────────────────────────────────────────────────
+MyProject.Core                                10      10       0    100.0%     80.0% (80.0%)
+MyProject.Proofs                               8       6       2     75.0%                 -
+MyProject.Utils                                0       0       0         -      0.0% (0.0%)
+────────────────────────────────────────────────────────────────────────────────────────────
+TOTAL                                         18      16       2     88.9%     62.5% (55.6%)
 
-Declarations using sorry (2):
+Declarations with direct sorry (1):
   - MyProject.Proofs.lemma_foo (theorem)
+
+Declarations transitively depending on sorry (1):
   - MyProject.Proofs.lemma_bar (theorem)
 
-Definition coverage: 5/8 definitions referenced by theorems (62.5%)
+Definition coverage: 5/8 pure definitions referenced by proven theorems (62.5%) (all defs: 5/9, 55.6%)
 
-Uncovered definitions (3):
+Uncovered pure definitions (3):
   - MyProject.Utils.helper (MyProject.Utils)
   - MyProject.Utils.format (MyProject.Utils)
   - MyProject.Utils.parse (MyProject.Utils)
+
+Uncovered IO definitions (1):
+  - MyProject.Utils.runCli (MyProject.Utils)
 ```
 
 ### JSON (`--format json`)
 
 ```bash
-lake exe lean-coverage --format json
+lean-coverage --format json
 ```
 
-Produces machine-readable output with full declaration details, suitable for dashboards or further processing.
+Produces machine-readable output with full declaration details, direct vs. transitive `sorry` lists, and pure/all definition coverage metrics.
 
 ### One-line (`--format oneline`)
 
 ```
-lean-coverage: 16/18 declarations proven (88.9%) | 2 sorry, 0 trusted, 0 axiomatic | 5/8 defs covered (62.5%)
+lean-coverage: 16/18 declarations proven (88.9%) | 2 sorry (1 direct, 1 transitive), 0 trusted, 0 axiomatic | 5/8 pure defs covered (62.5%) (all: 5/9, 55.6%)
 ```
 
 ## CI integration
 
+Use the reusable GitHub Action (writes a Markdown report to the job summary and exposes `proof-coverage`, `def-coverage`, `all-def-coverage`, `proven`, `total`, `sorry`, `direct-sorry`, and `json-file` outputs):
+
+```yaml
+- name: Check proof and definition coverage
+  id: coverage
+  uses: didmar/lean-coverage@main
+  with:
+    strict: true
+    min-coverage: '1.0'
+    min-def-coverage: '0.8'
+```
+
+Or run the CLI directly:
+
 ```yaml
 - name: Check proof coverage
-  run: lake exe lean-coverage --format oneline --min-coverage 1.0
+  run: lake exe lean-coverage --format oneline --strict --min-coverage 1.0 --min-def-coverage 0.8
 ```
 
 Exit codes:
-- `0` — coverage meets or exceeds threshold
-- `1` — coverage below threshold
+- `0` — coverage meets or exceeds all configured thresholds
+- `1` — proof or definition coverage is below threshold (including `0` declarations/definitions when a threshold `> 0` is set)
+- `2` — invalid CLI arguments
 
 ## Coverage badges
 
@@ -169,7 +219,9 @@ jobs:
             else
               VAL=${{ env.DEF_COV_NUM }}
             fi
-            if [ "$(echo "$VAL >= 80" | bc -l)" -eq 1 ]; then
+            if [ "$VAL" = "N/A" ]; then
+              COLOR=lightgrey
+            elif [ "$(echo "$VAL >= 80" | bc -l)" -eq 1 ]; then
               COLOR=brightgreen
             elif [ "$(echo "$VAL >= 60" | bc -l)" -eq 1 ]; then
               COLOR=yellow
@@ -218,7 +270,8 @@ Badges update within ~5 minutes of a push to `main` (shields.io caching).
 | Flag | Description |
 |------|-------------|
 | `--format <terminal\|json\|oneline>` | Output format (default: terminal) |
-| `--min-coverage <0.0-1.0>` | Minimum coverage threshold; exit 1 if below |
+| `--min-coverage <0.0-1.0>` | Minimum proof coverage threshold; exit 1 if below |
+| `--min-def-coverage <0.0-1.0>` | Minimum pure definition coverage threshold; exit 1 if below |
 | `--include <defs,instances,opaques>` | Count additional declaration types beyond theorems |
 | `--strict` | Classify `native_decide` declarations as `trusted` and user-axiom declarations as `axiomatic` (by default they count as proven) |
 | `--module <pattern>` | Only analyze modules matching glob patterns (comma-separated) |
@@ -229,21 +282,21 @@ Badges update within ~5 minutes of a push to `main` (shields.io caching).
 
 ### Proof completeness
 
-1. Loads the project's compiled environment from `.olean` files via `Lean.importModules`
+1. Resolves `.olean` search paths from Lake (`lake env printenv LEAN_PATH`, handling local path dependencies, workspaces, and custom build directories) and loads the compiled environment via `Lean.importModules`
 2. Iterates all constants, filtering to project-local declarations only (excludes stdlib, Mathlib, dependencies)
 3. Filters out compiler-generated internals (eliminators, match lemmas, etc.)
-4. For each analyzed declaration, computes the transitive axiom closure via `collectAxioms`
-5. Classifies each declaration as **proven** or **sorry** (depends on `sorryAx`). With `--strict`, declarations depending on `native_decide` (`Lean.trustCompiler` / `Lean.ofReduceBool` / `Lean.ofReduceNat`) are classified as **trusted**, and those depending on user-declared axioms are classified as **axiomatic** instead of proven
-6. Aggregates results by module and outputs the report
+4. Computes the transitive axiom closure via a memoized Tarjan SCC traversal
+5. Classifies each declaration as **proven** or **sorry** (distinguishing direct `sorry`s from declarations that only depend on `sorry` transitively). With `--strict`, declarations depending on `native_decide` (`Lean.trustCompiler` / `Lean.ofReduceBool` / `Lean.ofReduceNat` / `*.native_decide.*`) are classified as **trusted**, and those depending on user-declared axioms are classified as **axiomatic** instead of proven
+6. Aggregates results by module (sorted deterministically) and outputs the report
 
 The standard axioms (`propext`, `Classical.choice`, `Quot.sound`) are filtered out as declarations and do not affect the verification status of declarations that depend on them.
 
 ### Definition coverage
 
-A `def` can be "proven" (no `sorry`) while having zero theorems about it — meaning nobody has verified any property of it. Definition coverage is a complementary metric that answers: *which definitions are actually referenced by theorem statements?*
+A `def` can be "proven" (no `sorry`) while having zero theorems about it — meaning nobody has verified any property of it. Definition coverage is a complementary metric that answers: *which definitions are actually referenced by proven theorem statements?*
 
-1. Collects all safe project `def`s (excluding instances, projections, `unsafe` defs, `where`-block helpers, and compiler-generated definitions), distinguishing pure defs from `IO`/`EIO`/`BaseIO`/`EST` defs
-2. Scans all user theorem type expressions (using `Lean.Expr.foldConsts`) to find which `def`s are referenced
+1. Collects all safe value-level project `def`s (excluding instances, projections, `unsafe` defs, `where`-block helpers, type aliases/type families returning `Type u`, and compiler-generated definitions), distinguishing pure defs from IO/effectful defs (`IO`, `EIO`, `BaseIO`, `EST`, monad transformers wrapping them, and `abbrev` monad stacks such as `CoreM`/`MetaM`/`ReaderT _ IO`)
+2. Scans all **proven** user theorem type expressions (using `Lean.Expr.foldConsts`) to find which `def`s are referenced (`sorry`'d theorems — and under `--strict`, `native_decide`/axiomatic theorems — do not count as covering definitions)
 3. Reports **pure def coverage** as the primary metric alongside **all-def coverage** (including `IO` defs) in parentheses when `IO` defs are present, and lists uncovered pure and `IO` definitions separately
 
 **Note:** Ephemeral commands like `#check` are not counted — the tool analyzes compiled `.olean` environments, which only contain persistent declarations. Source-level `#check` support may be added in a future version.

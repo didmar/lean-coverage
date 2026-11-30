@@ -39,7 +39,9 @@ jobs:
             else
               VAL=${{ env.DEF_COV_NUM }}
             fi
-            if [ "$(echo "$VAL >= 80" | bc -l)" -eq 1 ]; then
+            if [ "$VAL" = "N/A" ]; then
+              COLOR=lightgrey
+            elif [ "$(echo "$VAL >= 80" | bc -l)" -eq 1 ]; then
               COLOR=brightgreen
             elif [ "$(echo "$VAL >= 60" | bc -l)" -eq 1 ]; then
               COLOR=yellow

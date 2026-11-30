@@ -47,3 +47,16 @@ jobs:
 
       - name: Run tests (including cross-toolchain dispatch)
         run: lake test
+
+      - name: Smoke-test reusable GitHub Action
+        id: coverage
+        uses: ./
+        with:
+          min-coverage: '1.0'
+          min-def-coverage: '0.9'
+
+      - name: Verify action outputs
+        run: |
+          test "${{ steps.coverage.outputs.proof-coverage }}" = "100.0%"
+          test "${{ steps.coverage.outputs.sorry }}" = "0"
+          test -s "${{ steps.coverage.outputs.json-file }}"
