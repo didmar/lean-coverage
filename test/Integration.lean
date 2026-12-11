@@ -1008,6 +1008,39 @@ private unsafe def testPrivateDeclarations : IO Bool := do
 
   return ok
 
+/-- Literal-valued constants are excluded from def coverage; computed
+    constants, structure defaults and point-free functions are kept. -/
+private unsafe def testLiteralConstantsExcluded : IO Bool := do
+  IO.println "Running: testLiteralConstantsExcluded"
+  let projDir ← buildFixture "literal_consts" [
+    (`LitMod,
+      "def cStr : String := \"0.2.0\"\n" ++
+      "def cNat : Nat := 3\n" ++
+      "def cInt : Int := -3\n" ++
+      "def cChar : Char := 'a'\n" ++
+      "def cFloat : Float := -1.5e-3\n" ++
+      "def cBool : Bool := false\n" ++
+      "def cApp : String := \"a\" ++ \"b\"\n" ++
+      "def cTable : Array Nat := #[1, 2, 3]\n" ++
+      "def cStep : Nat → Nat := fun n => n + 1\n" ++
+      "structure Cfg where\n  a : Nat := 1\n" ++
+      "def cCfg : Cfg := {}\n" ++
+      "def cAlias : Nat := cNat\n")
+  ]
+  let mut ok := true
+  match ← runCliJson #["--project", projDir.toString] with
+  | .error e =>
+    ok := (← assertTrue "CLI succeeds on literal_consts fixture" false e) && ok
+  | .ok json =>
+    let uncovered := jsonUncoveredNames json
+    for n in ["cStr", "cNat", "cInt", "cChar", "cFloat", "cBool"] do
+      ok := (← assertTrue s!"literal constant {n} is excluded from def coverage"
+        (!uncovered.contains n) s!"got uncovered={repr uncovered}") && ok
+    for n in ["cApp", "cTable", "cStep", "cCfg", "cAlias"] do
+      ok := (← assertTrue s!"non-literal constant {n} is counted in def coverage"
+        (uncovered.contains n) s!"got uncovered={repr uncovered}") && ok
+  return ok
+
 unsafe def main : IO UInt32 := do
   let mut ok := true
   ok := (← testEnvExtensionsLoaded) && ok
@@ -1032,6 +1065,7 @@ unsafe def main : IO UInt32 := do
   ok := (← testMonadStacksAndTypeAliases) && ok
   ok := (← testMinDefCoverageAndZeroTheoremRepo) && ok
   ok := (← testPrivateDeclarations) && ok
+  ok := (← testLiteralConstantsExcluded) && ok
   if ok then
     IO.println "\nAll integration tests passed."
     return 0

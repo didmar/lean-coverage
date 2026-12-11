@@ -288,6 +288,47 @@ theorem isTypeLevelType_prop_false :
 theorem isTypeLevelType_nat_false :
     isTypeLevelType (.const `Nat []) = false := by decide
 
+/-! ## Analysis.isLiteralValue
+
+Shapes below are exactly what Lean elaborates for each source form. -/
+
+private def natLit (n : Nat) : Expr := .lit (.natVal n)
+private def ofNatE (ty : Name) (n : Nat) : Expr :=
+  mkApp3 (.const ``OfNat.ofNat [.zero]) (.const ty []) (natLit n) (mkApp (.const `inst []) (natLit n))
+
+-- Excluded: `"0.2.0"`, `3`, `-3`, `'a'`, `0.5`, `-0.5`, `false`
+theorem isLiteralValue_string : isLiteralValue (.lit (.strVal "0.2.0")) = true := by native_decide
+theorem isLiteralValue_nat : isLiteralValue (ofNatE `Nat 3) = true := by native_decide
+theorem isLiteralValue_negInt :
+    isLiteralValue (mkApp3 (.const ``Neg.neg [.zero]) (.const `Int []) (.const `inst [])
+      (ofNatE `Int 3)) = true := by native_decide
+theorem isLiteralValue_char :
+    isLiteralValue (mkApp (.const ``Char.ofNat []) (natLit 97)) = true := by native_decide
+theorem isLiteralValue_float :
+    isLiteralValue (mkApp5 (.const ``OfScientific.ofScientific [.zero]) (.const `Float [])
+      (.const `inst []) (natLit 5) (.const ``Bool.true []) (natLit 1)) = true := by native_decide
+theorem isLiteralValue_bool : isLiteralValue (.const ``Bool.false []) = true := by native_decide
+theorem isLiteralValue_mdata :
+    isLiteralValue (.mdata {} (ofNatE `Nat 3)) = true := by native_decide
+
+-- Kept: `"a" ++ "b"`, `#[1]`, `fun n => n`, `Cfg.mk 1`, a reference to another constant
+theorem isLiteralValue_append :
+    isLiteralValue (mkApp6 (.const ``HAppend.hAppend [.zero, .zero, .zero]) (.const `String [])
+      (.const `String []) (.const `String []) (.const `inst [])
+      (.lit (.strVal "a")) (.lit (.strVal "b"))) = false := by native_decide
+theorem isLiteralValue_array :
+    isLiteralValue (mkApp2 (.const ``List.toArray [.zero]) (.const `Nat [])
+      (mkApp3 (.const ``List.cons [.zero]) (.const `Nat []) (ofNatE `Nat 1)
+        (mkApp (.const ``List.nil [.zero]) (.const `Nat [])))) = false := by native_decide
+theorem isLiteralValue_lambda :
+    isLiteralValue (.lam `n (.const `Nat []) (.bvar 0) .default) = false := by native_decide
+theorem isLiteralValue_structure :
+    isLiteralValue (mkApp (.const `Cfg.mk []) (ofNatE `Nat 1)) = false := by native_decide
+theorem isLiteralValue_constRef : isLiteralValue (.const `otherConst []) = false := by native_decide
+theorem isLiteralValue_ofNat_nonLiteral :
+    isLiteralValue (mkApp3 (.const ``OfNat.ofNat [.zero]) (.const `Nat []) (.bvar 0)
+      (.const `inst [])) = false := by native_decide
+
 /-! ## Toolchain.sanitizeToolchain
 
 The runner-cache directory is named after the analyzed project's
