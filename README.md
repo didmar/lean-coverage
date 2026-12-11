@@ -27,6 +27,7 @@ Existing ecosystem tools serve different purposes:
 | [LeanDepViz](https://github.com/cameronfreer/LeanDepViz) | Visualizes declaration dependencies, checks policies | Aggregate into a single coverage number |
 | [lean4checker](https://github.com/leanprover/lean4checker) | Replays environment through the kernel to catch metaprogramming exploits | Track sorry usage |
 | Mathlib linters | Enforce style and correctness rules | Count or report sorry usage (they skip sorry declarations) |
+| [leancov](https://github.com/LeanNative/leancov) | Runtime line/branch coverage: instruments source, runs your test executables, records which branches execute | Tell you whether code is *proven* — it measures what tests run, not what theorems establish |
 
 **lean-coverage** fills this gap: a quantitative proof coverage metric with per-module breakdowns, multiple output formats, and CI integration — analogous to code coverage in software testing.
 
@@ -299,4 +300,11 @@ A `def` can be "proven" (no `sorry`) while having zero theorems about it — mea
 2. Scans all **proven** user theorem type expressions (using `Lean.Expr.foldConsts`) to find which `def`s are referenced (`sorry`'d theorems — and under `--strict`, `native_decide`/axiomatic theorems — do not count as covering definitions)
 3. Reports **pure def coverage** as the primary metric alongside **all-def coverage** (including `IO` defs) in parentheses when `IO` defs are present, and lists uncovered pure and `IO` definitions separately
 
-**Note:** Ephemeral commands like `#check` are not counted — the tool analyzes compiled `.olean` environments, which only contain persistent declarations. Source-level `#check` support may be added in a future version.
+### What does not count as coverage: `#guard`, `example`, `#check`
+
+Only proven `theorem`s cover definitions. Checks written as `#guard`, `#guard_msgs`, `example` or `#check` do not, for two reasons:
+
+- **They are not stored.** These commands run during elaboration and leave no declaration behind. lean-coverage reads compiled `.olean` environments, which only contain persistent declarations, so it cannot see them.
+- **`#guard` is a test, not a proof.** `#guard e` evaluates a `Bool` with the compiler and interpreter, on one concrete input, and fails the build if it is `false`. The kernel never checks it, it trusts `@[implemented_by]`/`@[extern]` overrides, and unlike `native_decide` it records no axiom. Counting it would mix "tested on one input" into "proven", which is the distinction this tool exists to measure.
+
+Projects that test mostly with `#guard` and `example` (as test suites such as Batteries' do) will see low definition coverage even when they are well tested. To have a check count, state it as a `theorem`, e.g. `theorem f_two : f 2 = 4 := by decide`. If what you want is runtime test coverage of your executables, use a tool such as [leancov](https://github.com/LeanNative/leancov) alongside this one.
