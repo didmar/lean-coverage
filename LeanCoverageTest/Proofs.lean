@@ -329,6 +329,19 @@ theorem isLiteralValue_ofNat_nonLiteral :
     isLiteralValue (mkApp3 (.const ``OfNat.ofNat [.zero]) (.const `Nat []) (.bvar 0)
       (.const `inst [])) = false := by native_decide
 
+/-! ## Analysis.isSyntaxDefType -/
+
+theorem isSyntaxDefType_parserDescr :
+    isSyntaxDefType (.const `Lean.ParserDescr []) = true := by native_decide
+theorem isSyntaxDefType_trailing :
+    isSyntaxDefType (.const `Lean.TrailingParserDescr []) = true := by native_decide
+theorem isSyntaxDefType_category :
+    isSyntaxDefType (.const `Lean.Parser.Category []) = true := by native_decide
+theorem isSyntaxDefType_nat : isSyntaxDefType (.const `Nat []) = false := by native_decide
+theorem isSyntaxDefType_fn_returning_parser :
+    isSyntaxDefType (.forallE `n (.const `Nat []) (.const `Lean.ParserDescr []) .default) = false := by
+  native_decide
+
 /-! ## Toolchain.sanitizeToolchain
 
 The runner-cache directory is named after the analyzed project's
@@ -463,6 +476,31 @@ theorem splitEqArg_no_eq : splitEqArg "--strict" = none := by native_decide
 theorem splitEqArg_empty_value : splitEqArg "--project=" = some ("--project", "") := by native_decide
 
 /-! ## Cli.parseArgs -/
+
+theorem parseArgs_default_excludes :
+    (match parseArgs [] with
+     | .ok (.run c) => c.excludeLiterals && c.excludeSyntaxDefs && c.excludeDeprecated
+     | _ => false) = true := by native_decide
+
+theorem parseArgs_noExclude_both :
+    (match parseArgs ["--no-exclude", "syntax, deprecated"] with
+     | .ok (.run c) => !c.excludeSyntaxDefs && !c.excludeDeprecated
+     | _ => false) = true := by native_decide
+
+theorem parseArgs_noExclude_literals :
+    (match parseArgs ["--no-exclude", "literals"] with
+     | .ok (.run c) => !c.excludeLiterals && c.excludeSyntaxDefs && c.excludeDeprecated
+     | _ => false) = true := by native_decide
+
+theorem parseArgs_noExclude_eq_form :
+    (match parseArgs ["--no-exclude=deprecated"] with
+     | .ok (.run c) => c.excludeSyntaxDefs && !c.excludeDeprecated
+     | _ => false) = true := by native_decide
+
+theorem parseArgs_noExclude_invalid :
+    (match parseArgs ["--no-exclude", "numbers"] with
+     | .error _ => true
+     | _ => false) = true := by native_decide
 
 theorem parseArgs_help :
     (match parseArgs ["--help"] with | .ok .showHelp => true | _ => false) = true := by rfl

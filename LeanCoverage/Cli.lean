@@ -22,6 +22,8 @@ FLAGS:
   --min-coverage <0.0-1.0>           Minimum proof coverage threshold; exit 1 if below
   --min-def-coverage <0.0-1.0>       Minimum pure definition coverage threshold; exit 1 if below
   --include <list>                   Extra declaration types: defs,instances,opaques (comma-separated)
+  --no-exclude <list>                Keep defs that def coverage excludes by default:
+                                     literals,syntax,deprecated (comma-separated)
   --public-only                      Leave private definitions/instances/opaques out of the
                                      report and def coverage (private theorems still count)
   --strict                           Classify native_decide as trusted and user axioms as axiomatic
@@ -94,6 +96,17 @@ private def applyFlagValue (cfg : Config) (flag val : String) : Except String Co
       | "opaques"   => cfg := { cfg with includeOpaques := true }
       | _ => throw s!"Invalid --include value '{tok}': expected defs, instances, or opaques"
     return cfg
+  | "--no-exclude" => do
+    let mut cfg := cfg
+    for raw in val.splitOn "," do
+      let tok := trimStr raw
+      if tok.isEmpty then continue
+      match tok with
+      | "literals"   => cfg := { cfg with excludeLiterals := false }
+      | "syntax"     => cfg := { cfg with excludeSyntaxDefs := false }
+      | "deprecated" => cfg := { cfg with excludeDeprecated := false }
+      | _ => throw s!"Invalid --no-exclude value '{tok}': expected literals, syntax, or deprecated"
+    return cfg
   | "--module" =>
     let pats := (val.splitOn ",").map trimStr |>.filter (!·.isEmpty) |>.toArray
     .ok { cfg with modulePatterns := cfg.modulePatterns ++ pats }
@@ -121,7 +134,7 @@ where
         | .ok cfg' => go rest cfg'
         | .error e => .error e
       else if arg == "--format" || arg == "--min-coverage" || arg == "--min-def-coverage" ||
-              arg == "--include" || arg == "--module" || arg == "--exclude-module" || arg == "--project" then
+              arg == "--include" || arg == "--no-exclude" || arg == "--module" || arg == "--exclude-module" || arg == "--project" then
         match rest with
         | val :: rest' =>
           match applyFlagValue cfg arg val with

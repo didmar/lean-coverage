@@ -140,6 +140,12 @@ structure Config where
   includeInstances : Bool := false
   includeOpaques   : Bool := false
   publicOnly       : Bool := false
+  /-- Leave literal-valued constants (`def version := "1.0"`) out of def coverage. -/
+  excludeLiterals   : Bool := true
+  /-- Leave syntax-generated parser defs (`syntax`, `notation`, …) out of def coverage. -/
+  excludeSyntaxDefs : Bool := true
+  /-- Leave `@[deprecated]` defs out of def coverage. -/
+  excludeDeprecated : Bool := true
   strict           : Bool := false
   modulePatterns   : Array String := #[]
   excludePatterns  : Array String := #[]
