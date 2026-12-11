@@ -31,6 +31,10 @@ inputs:
     description: 'Extra declaration types to include (comma-separated: defs,instances,opaques)'
     required: false
     default: ''
+  public-only:
+    description: 'Leave private definitions/instances/opaques out of the report and def coverage (private theorems still count)'
+    required: false
+    default: 'false'
   module:
     description: 'Only analyze modules matching glob patterns (comma-separated)'
     required: false
@@ -117,6 +121,7 @@ runs:
         INPUT_MIN_COVERAGE: ${{ inputs.min-coverage }}
         INPUT_MIN_DEF_COVERAGE: ${{ inputs.min-def-coverage }}
         INPUT_INCLUDE: ${{ inputs.include }}
+        INPUT_PUBLIC_ONLY: ${{ inputs.public-only }}
         INPUT_MODULE: ${{ inputs.module }}
         INPUT_EXCLUDE_MODULE: ${{ inputs.exclude-module }}
         INPUT_SUMMARY: ${{ inputs.summary }}
@@ -129,6 +134,9 @@ runs:
         fi
         if [ -n "$INPUT_INCLUDE" ]; then
           BASE_ARGS+=(--include "$INPUT_INCLUDE")
+        fi
+        if [ "$INPUT_PUBLIC_ONLY" = "true" ]; then
+          BASE_ARGS+=(--public-only)
         fi
         if [ -n "$INPUT_MODULE" ]; then
           BASE_ARGS+=(--module "$INPUT_MODULE")

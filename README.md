@@ -274,6 +274,7 @@ Badges update within ~5 minutes of a push to `main` (shields.io caching).
 | `--min-coverage <0.0-1.0>` | Minimum proof coverage threshold; exit 1 if below |
 | `--min-def-coverage <0.0-1.0>` | Minimum pure definition coverage threshold; exit 1 if below |
 | `--include <defs,instances,opaques>` | Count additional declaration types beyond theorems |
+| `--public-only` | Leave `private` definitions, instances and opaques out of `--include` output and the def-coverage denominator, to measure only the public API. Private theorems still count |
 | `--strict` | Classify `native_decide` declarations as `trusted` and user-axiom declarations as `axiomatic` (by default they count as proven) |
 | `--module <pattern>` | Only analyze modules matching glob patterns (comma-separated) |
 | `--exclude-module <pattern>` | Exclude modules matching glob patterns |
@@ -285,7 +286,7 @@ Badges update within ~5 minutes of a push to `main` (shields.io caching).
 
 1. Resolves `.olean` search paths from Lake (`lake env printenv LEAN_PATH`, handling local path dependencies, workspaces, and custom build directories) and loads the compiled environment via `Lean.importModules`
 2. Iterates all constants, filtering to project-local declarations only (excludes stdlib, Mathlib, dependencies)
-3. Filters out compiler-generated internals (eliminators, match lemmas, etc.)
+3. Filters out compiler-generated internals (eliminators, match lemmas, etc.). `private` declarations are *not* treated as internals: their `_private.<Module>.0.` prefix is stripped before the check, and they are reported as `name (private)` (in JSON: the plain `name` plus `"private": true`)
 4. Computes the transitive axiom closure via a memoized Tarjan SCC traversal
 5. Classifies each declaration as **proven** or **sorry** (distinguishing direct `sorry`s from declarations that only depend on `sorry` transitively). With `--strict`, declarations depending on `native_decide` (`Lean.trustCompiler` / `Lean.ofReduceBool` / `Lean.ofReduceNat` / `*.native_decide.*`) are classified as **trusted**, and those depending on user-declared axioms are classified as **axiomatic** instead of proven
 6. Aggregates results by module (sorted deterministically) and outputs the report
@@ -298,6 +299,7 @@ A `def` can be "proven" (no `sorry`) while having zero theorems about it — mea
 
 1. Collects all safe value-level project `def`s (excluding instances, projections, `unsafe` defs, `where`-block helpers, type aliases/type families returning `Type u`, and compiler-generated definitions), distinguishing pure defs from IO/effectful defs (`IO`, `EIO`, `BaseIO`, `EST`, monad transformers wrapping them, and `abbrev` monad stacks such as `CoreM`/`MetaM`/`ReaderT _ IO`)
 2. Scans all **proven** user theorem type expressions (using `Lean.Expr.foldConsts`) to find which `def`s are referenced (`sorry`'d theorems — and under `--strict`, `native_decide`/axiomatic theorems — do not count as covering definitions)
+   - `private` declarations count like public ones: privacy controls visibility to other files, not whether code needs verifying. This matters with Lean's module system, where every declaration not marked `public` is private by default. Note that coverage is not transitive: a theorem about a public def does not cover the private helpers it calls. Pass `--public-only` to leave private defs out of the denominator and measure only the public API (private theorems still count as covering)
 3. Reports **pure def coverage** as the primary metric alongside **all-def coverage** (including `IO` defs) in parentheses when `IO` defs are present, and lists uncovered pure and `IO` definitions separately
 
 ### What does not count as coverage: `#guard`, `example`, `#check`

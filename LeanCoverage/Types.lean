@@ -1,3 +1,5 @@
+import Lean.PrivateName
+
 namespace LeanCoverage
 
 inductive OutputFormat where
@@ -57,6 +59,13 @@ def label : VerificationStatus → String
 instance : ToString VerificationStatus := ⟨VerificationStatus.label⟩
 
 end VerificationStatus
+
+/-- User-facing rendering of a declaration name: private names
+    (`_private.<Module>.0.foo`) are shown as `foo (private)`. -/
+def displayName (name : Lean.Name) : String :=
+  match Lean.privateToUserName? name with
+  | some userName => s!"{userName} (private)"
+  | none          => toString name
 
 structure DeclInfo where
   name        : Lean.Name
@@ -130,6 +139,7 @@ structure Config where
   includeDefs      : Bool := false
   includeInstances : Bool := false
   includeOpaques   : Bool := false
+  publicOnly       : Bool := false
   strict           : Bool := false
   modulePatterns   : Array String := #[]
   excludePatterns  : Array String := #[]

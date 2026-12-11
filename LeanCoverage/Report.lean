@@ -101,11 +101,11 @@ private def printTerminal (result : AnalysisResult) (summary : Summary) : IO Uni
   if !directSorryDecls.isEmpty then
     IO.println s!"\nDeclarations with direct sorry ({directSorryDecls.size}):"
     for decl in directSorryDecls do
-      IO.println s!"  - {decl.name} ({decl.kind})"
+      IO.println s!"  - {displayName decl.name} ({decl.kind})"
   if !transitiveSorryDecls.isEmpty then
     IO.println s!"\nDeclarations transitively depending on sorry ({transitiveSorryDecls.size}):"
     for decl in transitiveSorryDecls do
-      IO.println s!"  - {decl.name} ({decl.kind})"
+      IO.println s!"  - {displayName decl.name} ({decl.kind})"
   -- List trusted declarations (native_decide)
   let trustedDecls := result.modules.foldl (init := #[]) fun acc mod =>
     mod.declarations.foldl (init := acc) fun acc decl =>
@@ -113,7 +113,7 @@ private def printTerminal (result : AnalysisResult) (summary : Summary) : IO Uni
   if !trustedDecls.isEmpty then
     IO.println s!"\nTrusted declarations (native_decide) ({trustedDecls.size}):"
     for decl in trustedDecls do
-      IO.println s!"  - {decl.name} ({decl.kind})"
+      IO.println s!"  - {displayName decl.name} ({decl.kind})"
   -- List axiomatic declarations
   let axiomaticDecls := result.modules.foldl (init := #[]) fun acc mod =>
     mod.declarations.foldl (init := acc) fun acc decl =>
@@ -121,7 +121,7 @@ private def printTerminal (result : AnalysisResult) (summary : Summary) : IO Uni
   if !axiomaticDecls.isEmpty then
     IO.println s!"\nAxiomatic declarations ({axiomaticDecls.size}):"
     for decl in axiomaticDecls do
-      IO.println s!"  - {decl.name} ({decl.kind})"
+      IO.println s!"  - {displayName decl.name} ({decl.kind})"
   -- List user axioms
   let axiomDecls := result.modules.foldl (init := #[]) fun acc mod =>
     mod.declarations.foldl (init := acc) fun acc decl =>
@@ -129,7 +129,7 @@ private def printTerminal (result : AnalysisResult) (summary : Summary) : IO Uni
   if !axiomDecls.isEmpty then
     IO.println s!"\nUser axioms ({axiomDecls.size}):"
     for decl in axiomDecls do
-      IO.println s!"  - {decl.name}"
+      IO.println s!"  - {displayName decl.name}"
   -- Definition coverage
   let purePct := formatRatio result.defCovCovered result.defCovTotal "N/A"
   let allPct := formatRatio result.allDefCovCovered result.allDefCovTotal "N/A"
@@ -140,18 +140,22 @@ private def printTerminal (result : AnalysisResult) (summary : Summary) : IO Uni
   if !result.uncoveredDefs.isEmpty then
     IO.println s!"\nUncovered pure definitions ({result.uncoveredDefs.size}):"
     for d in result.uncoveredDefs do
-      IO.println s!"  - {d.name} ({d.moduleName})"
+      IO.println s!"  - {displayName d.name} ({d.moduleName})"
   if !result.uncoveredIODefs.isEmpty then
     IO.println s!"\nUncovered IO definitions ({result.uncoveredIODefs.size}):"
     for d in result.uncoveredIODefs do
-      IO.println s!"  - {d.name} ({d.moduleName})"
+      IO.println s!"  - {displayName d.name} ({d.moduleName})"
 
 /-- Build JSON output. -/
 private def buildJson (result : AnalysisResult) (summary : Summary) : Lean.Json :=
   let natJson (n : Nat) : Lean.Json := Lean.Json.num ⟨Int.ofNat n, 0⟩
   let strJson := Lean.Json.str
+  -- Private names are emitted without their `_private.<Module>.0.` prefix;
+  -- object entries carry an explicit `private` flag.
+  let userName (n : Lean.Name) : String := (Lean.privateToUserName n).toString
   let declToJson (d : DeclInfo) : Lean.Json := Lean.Json.mkObj [
-    ("name", strJson d.name.toString),
+    ("name", strJson (userName d.name)),
+    ("private", Lean.Json.bool (Lean.isPrivateName d.name)),
     ("kind", strJson (toString d.kind)),
     ("status", strJson (toString d.status)),
     ("directSorry", Lean.Json.bool d.directSorry),
@@ -163,18 +167,19 @@ private def buildJson (result : AnalysisResult) (summary : Summary) : Lean.Json 
   ]
   let sorryNames := result.modules.foldl (init := #[]) fun acc mod =>
     mod.declarations.foldl (init := acc) fun acc decl =>
-      if decl.status == .hasSorry then acc.push (strJson decl.name.toString) else acc
+      if decl.status == .hasSorry then acc.push (strJson (userName decl.name)) else acc
   let directSorryNames := result.modules.foldl (init := #[]) fun acc mod =>
     mod.declarations.foldl (init := acc) fun acc decl =>
-      if decl.status == .hasSorry && decl.directSorry then acc.push (strJson decl.name.toString) else acc
+      if decl.status == .hasSorry && decl.directSorry then acc.push (strJson (userName decl.name)) else acc
   let transitiveSorryNames := result.modules.foldl (init := #[]) fun acc mod =>
     mod.declarations.foldl (init := acc) fun acc decl =>
-      if decl.status == .hasSorry && !decl.directSorry then acc.push (strJson decl.name.toString) else acc
+      if decl.status == .hasSorry && !decl.directSorry then acc.push (strJson (userName decl.name)) else acc
   let axiomNames := result.modules.foldl (init := #[]) fun acc mod =>
     mod.declarations.foldl (init := acc) fun acc decl =>
-      if decl.kind == .ax then acc.push (strJson decl.name.toString) else acc
+      if decl.kind == .ax then acc.push (strJson (userName decl.name)) else acc
   let defInfoToJson (d : DefCoverageInfo) : Lean.Json := Lean.Json.mkObj [
-    ("name", strJson d.name.toString),
+    ("name", strJson (userName d.name)),
+    ("private", Lean.Json.bool (Lean.isPrivateName d.name)),
     ("moduleName", strJson d.moduleName.toString)
   ]
   let uncoveredDefJson := result.uncoveredDefs.map defInfoToJson

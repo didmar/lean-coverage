@@ -111,31 +111,77 @@ theorem classifyDecl_defn_nonInst (env : Environment) (v : DefinitionVal)
     classifyDecl env (.defnInfo v) = .defn := by
   simp [classifyDecl, ConstantInfo.name, ConstantInfo.toConstantVal, h]
 
-/-! ## Filter.isExcludedName -/
+/-! ## Filter.isExcludedUserName -/
 
-theorem isExcludedName_anonymous : isExcludedName .anonymous = false := by native_decide
+theorem isExcludedUserName_anonymous : isExcludedUserName .anonymous = false := by native_decide
 
-theorem isExcludedName_num (parent : Name) (n : Nat) :
-    isExcludedName (.num parent n) = true := by
-  simp [isExcludedName, Name.isInternalDetail]
+theorem isExcludedUserName_num (parent : Name) (n : Nat) :
+    isExcludedUserName (.num parent n) = true := by
+  simp [isExcludedUserName, Name.isInternalDetail]
 
-theorem isExcludedName_underscore (s : String) (h : s.startsWith "_" = true) :
-    isExcludedName (.str .anonymous s) = true := by
-  simp [isExcludedName, Name.isInternalDetail, Name.isInternalOrNum, h]
+theorem isExcludedUserName_underscore (s : String) (h : s.startsWith "_" = true) :
+    isExcludedUserName (.str .anonymous s) = true := by
+  simp [isExcludedUserName, Name.isInternalDetail, Name.isInternalOrNum, h]
 
 -- User names no longer wrongly excluded
-theorem isExcludedName_eq_comm :
-    isExcludedName (.str .anonymous "eq_comm") = false := by native_decide
-theorem isExcludedName_match_criteria :
-    isExcludedName (.str .anonymous "match_criteria") = false := by native_decide
+theorem isExcludedUserName_eq_comm :
+    isExcludedUserName (.str .anonymous "eq_comm") = false := by native_decide
+theorem isExcludedUserName_match_criteria :
+    isExcludedUserName (.str .anonymous "match_criteria") = false := by native_decide
 
 -- Auto-generated still excluded
-theorem isExcludedName_eq_1 :
-    isExcludedName (.str .anonymous "eq_1") = true := by native_decide
-theorem isExcludedName_eq_def :
-    isExcludedName (.str .anonymous "eq_def") = true := by native_decide
-theorem isExcludedName_match_1 :
-    isExcludedName (.str .anonymous "match_1") = true := by native_decide
+theorem isExcludedUserName_eq_1 :
+    isExcludedUserName (.str .anonymous "eq_1") = true := by native_decide
+theorem isExcludedUserName_eq_def :
+    isExcludedUserName (.str .anonymous "eq_def") = true := by native_decide
+theorem isExcludedUserName_match_1 :
+    isExcludedUserName (.str .anonymous "match_1") = true := by native_decide
+
+/-! ## Filter.isExcludedName (private-aware) -/
+
+theorem isExcludedName_of_not_private (name : Name) (h : privateToUserName? name = none) :
+    isExcludedName name = isExcludedUserName name := by
+  simp [isExcludedName, h]
+
+-- User-written private declarations are kept
+theorem isExcludedName_private_def :
+    isExcludedName (mkPrivateNameCore `M.N `foo) = false := by native_decide
+theorem isExcludedName_private_nested :
+    isExcludedName (mkPrivateNameCore `M `Foo.bar_spec) = false := by native_decide
+
+-- Compiler-generated names under a private prefix are still excluded
+theorem isExcludedName_private_match :
+    isExcludedName (mkPrivateNameCore `M `foo.match_1) = true := by native_decide
+theorem isExcludedName_private_eq_1 :
+    isExcludedName (mkPrivateNameCore `M `foo.eq_1) = true := by native_decide
+theorem isExcludedName_private_proof :
+    isExcludedName (mkPrivateNameCore `M `foo._proof_1) = true := by native_decide
+theorem isExcludedName_private_splitter :
+    isExcludedName (mkPrivateNameCore `M `Foo.bar.match_1.splitter) = true := by native_decide
+theorem isExcludedUserName_splitter :
+    isExcludedUserName `Foo.bar.match_1.splitter = true := by native_decide
+theorem isExcludedUserName_eq_comm_child :
+    isExcludedUserName `Foo.eq_comm.symm = false := by native_decide
+theorem isExcludedName_private_prefix_only :
+    isExcludedName (mkPrivateNameCore `M .anonymous) = true := by native_decide
+
+/-! ## displayName -/
+
+theorem displayName_public : displayName `Foo.bar = "Foo.bar" := by native_decide
+theorem displayName_private :
+    displayName (mkPrivateNameCore `M.N `Foo.bar) = "Foo.bar (private)" := by native_decide
+
+/-! ## Analysis.isHiddenPrivate -/
+
+theorem isHiddenPrivate_default (config : Config) (env : Environment) (name : Name)
+    (h : config.publicOnly = false) :
+    isHiddenPrivate config env name = false := by
+  simp [isHiddenPrivate, h]
+
+theorem isHiddenPrivate_public (config : Config) (env : Environment) (name : Name)
+    (h : isPrivateName name = false) :
+    isHiddenPrivate config env name = false := by
+  simp [isHiddenPrivate, h]
 
 /-! ## Filter.isExcludedDecl -/
 

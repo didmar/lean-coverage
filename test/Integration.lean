@@ -894,8 +894,8 @@ private unsafe def testMinDefCoverageAndZeroTheoremRepo : IO Bool := do
     ok := (← assertTrue s!"--min-def-coverage {repr bad} fails with exit code 2"
       (badOut.exitCode == 2) s!"got exit code {badOut.exitCode}") && ok
 
-  let passSelfDef ← runCliSubproc #["--min-def-coverage", "0.9", "--format", "oneline"]
-  ok := (← assertTrue "lean-coverage passes --min-def-coverage 0.9 (exit 0)"
+  let passSelfDef ← runCliSubproc #["--min-def-coverage", "0.9", "--format", "oneline", "--public-only"]
+  ok := (← assertTrue "lean-coverage passes --min-def-coverage 0.9 --public-only (exit 0)"
     (passSelfDef.exitCode == 0) s!"got exit code {passSelfDef.exitCode}") && ok
 
   let failSelfDef ← runCliSubproc #["--min-def-coverage", "1.0", "--format", "oneline"]
@@ -910,6 +910,101 @@ private unsafe def testMinDefCoverageAndZeroTheoremRepo : IO Bool := do
     let sortedMods := mods.qsort (· < ·)
     ok := (← assertTrue "modules in JSON output are sorted alphabetically"
       (mods == sortedMods && mods.size > 1) s!"got {repr mods}") && ok
+
+  return ok
+
+/-- Private theorems count as evidence (both proof coverage and def coverage);
+    private defs count in the def-coverage denominator unless `--public-only`
+    is passed; compiler-generated names under a private prefix stay excluded. -/
+private unsafe def testPrivateDeclarations : IO Bool := do
+  IO.println "Running: testPrivateDeclarations"
+  let projDir ← buildFixture "private_decls" [
+    (`PrivMod,
+      "private def drive (n : Nat) : Nat := match n with | 0 => 0 | k + 1 => drive k + 1\n" ++
+      "def loop (n : Nat) : Nat := drive n\n" ++
+      "def other (n : Nat) : Nat := n * 2\n" ++
+      "private theorem loop_zero : loop 0 = 0 := by simp [loop, drive]\n" ++
+      "theorem public_thm : 1 + 1 = 2 := rfl\n"),
+    (`SorryMod,
+      "private def bad (n : Nat) : Nat := sorry\n" ++
+      "def usesBad (n : Nat) : Nat := bad n\n")
+  ]
+  let mut ok := true
+  let hasSubstr (s sub : String) : Bool := (s.splitOn sub).length > 1
+  let jsonPrivateFlag (json : Lean.Json) (declName : String) : Option Bool :=
+    (jsonAllDecls json).findSome? fun (d : Lean.Json) =>
+      if (d.getObjValAs? String "name").toOption == some declName then
+        (d.getObjValAs? Bool "private").toOption
+      else none
+
+  match ← runCliJson #["--project", projDir.toString, "--module", "PrivMod"] with
+  | .error e =>
+    ok := (← assertTrue "CLI succeeds on private_decls fixture" false e) && ok
+  | .ok json =>
+    let thms := jsonDeclNames json (some "theorem")
+    ok := (← assertTrue "private theorem loop_zero is reported (unmangled name)"
+      (thms.contains "loop_zero") s!"got {repr thms}") && ok
+    ok := (← assertTrue "private theorem carries private = true in JSON"
+      (jsonPrivateFlag json "loop_zero" == some true)) && ok
+    ok := (← assertTrue "public theorem carries private = false in JSON"
+      (jsonPrivateFlag json "public_thm" == some false)) && ok
+    ok := (← assertTrue "no mangled _private names in declarations"
+      (!(jsonDeclNames json).any (hasSubstr · "_private"))) && ok
+    let uncovered := jsonUncoveredNames json
+    let summary := json.getObjValD "summary"
+    let cov := (summary.getObjValAs? Nat "defCovCovered").toOption
+    let tot := (summary.getObjValAs? Nat "defCovTotal").toOption
+    ok := (← assertTrue "loop is covered by private theorem loop_zero"
+      (!uncovered.contains "loop") s!"got uncovered={repr uncovered}") && ok
+    ok := (← assertTrue "private def drive counts in def coverage by default (1/3)"
+      (cov == some 1 && tot == some 3) s!"got {repr cov}/{repr tot}") && ok
+    ok := (← assertTrue "private def drive is listed uncovered as `drive`"
+      (uncovered.contains "drive") s!"got uncovered={repr uncovered}") && ok
+    ok := (← assertTrue "public def other is uncovered"
+      (uncovered.contains "other") s!"got uncovered={repr uncovered}") && ok
+
+  match ← runCliJson #["--project", projDir.toString, "--module", "PrivMod", "--public-only"] with
+  | .error e =>
+    ok := (← assertTrue "CLI --public-only succeeds" false e) && ok
+  | .ok json =>
+    let uncovered := jsonUncoveredNames json
+    let summary := json.getObjValD "summary"
+    let cov := (summary.getObjValAs? Nat "defCovCovered").toOption
+    let tot := (summary.getObjValAs? Nat "defCovTotal").toOption
+    ok := (← assertTrue "--public-only leaves drive out of the denominator (1/2)"
+      (cov == some 1 && tot == some 2) s!"got {repr cov}/{repr tot}") && ok
+    ok := (← assertTrue "--public-only: drive is not listed"
+      (!uncovered.contains "drive") s!"got uncovered={repr uncovered}") && ok
+    let thms := jsonDeclNames json (some "theorem")
+    ok := (← assertTrue "--public-only still reports private theorem loop_zero"
+      (thms.contains "loop_zero") s!"got {repr thms}") && ok
+
+  -- Sorry attribution: by default the private def `bad` is the direct sorry
+  -- site; with --public-only it is hidden and traversed into, so `usesBad` is.
+  match ← runCliJson #["--project", projDir.toString, "--module", "SorryMod", "--include", "defs"] with
+  | .error e =>
+    ok := (← assertTrue "CLI --include defs succeeds on SorryMod" false e) && ok
+  | .ok json =>
+    let directs := match json.getObjValD "directSorryDeclarations" with
+      | .arr a => a.filterMap (·.getStr?.toOption)
+      | _ => #[]
+    ok := (← assertTrue "default: bad is the direct sorry site"
+      (directs == #["bad"]) s!"got {repr directs}") && ok
+  match ← runCliJson #["--project", projDir.toString, "--module", "SorryMod", "--include", "defs",
+                       "--public-only"] with
+  | .error e =>
+    ok := (← assertTrue "CLI --include defs --public-only succeeds on SorryMod" false e) && ok
+  | .ok json =>
+    let directs := match json.getObjValD "directSorryDeclarations" with
+      | .arr a => a.filterMap (·.getStr?.toOption)
+      | _ => #[]
+    ok := (← assertTrue "--public-only: usesBad is the direct sorry (hidden private helper traversed)"
+      (directs == #["usesBad"]) s!"got {repr directs}") && ok
+
+  let termOut ← runCliSubproc #["--project", projDir.toString, "--include", "defs"]
+  ok := (← assertTrue "terminal output renders private names as `name (private)`"
+    (hasSubstr termOut.stdout "bad (private)" && !hasSubstr termOut.stdout "_private")
+    s!"stdout:\n{termOut.stdout}") && ok
 
   return ok
 
@@ -936,6 +1031,7 @@ unsafe def main : IO UInt32 := do
   ok := (← testLakeLocalPathDep) && ok
   ok := (← testMonadStacksAndTypeAliases) && ok
   ok := (← testMinDefCoverageAndZeroTheoremRepo) && ok
+  ok := (← testPrivateDeclarations) && ok
   if ok then
     IO.println "\nAll integration tests passed."
     return 0

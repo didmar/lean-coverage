@@ -21,6 +21,8 @@ FLAGS:
   --min-coverage <0.0-1.0>           Minimum proof coverage threshold; exit 1 if below
   --min-def-coverage <0.0-1.0>       Minimum pure definition coverage threshold; exit 1 if below
   --include <list>                   Extra declaration types: defs,instances,opaques (comma-separated)
+  --public-only                      Leave private definitions/instances/opaques out of the
+                                     report and def coverage (private theorems still count)
   --strict                           Classify native_decide as trusted and user axioms as axiomatic
   --module <patterns>                Only analyze modules matching glob patterns (comma-separated)
   --exclude-module <patterns>        Exclude modules matching glob patterns (comma-separated)
@@ -114,6 +116,7 @@ where
     | "-h" :: _, _ | "--help" :: _, _ => .ok .showHelp
     | "-v" :: _, _ | "--version" :: _, _ => .ok .showVersion
     | "--strict" :: rest, cfg => go rest { cfg with strict := true }
+    | "--public-only" :: rest, cfg => go rest { cfg with publicOnly := true }
     | arg :: rest, cfg =>
       if let some (flag, val) := splitEqArg arg then
         match applyFlagValue cfg flag val with
