@@ -46,7 +46,7 @@ def formatRatio (covered total : Nat) (zeroLabel : String := "N/A") : String :=
   else formatPercent (Float.ofNat covered / Float.ofNat total)
 
 /-- Format pure def coverage with optional all-def coverage in parentheses when IO defs exist. -/
-private def formatDefCell (pureCov pureTot allCov allTot : Nat) (hasIO : Bool)
+def formatDefCell (pureCov pureTot allCov allTot : Nat) (hasIO : Bool)
     (zeroLabel : String) : String :=
   if !hasIO then
     formatRatio pureCov pureTot zeroLabel

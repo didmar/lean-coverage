@@ -1,4 +1,5 @@
 import Lean
+import LeanCoverage.Util
 import LeanCoverage.Types
 import LeanCoverage.Filter
 
@@ -211,11 +212,6 @@ private partial def walkDir (dir : System.FilePath) : IO (Array System.FilePath)
 private def pathToModuleName (relPath : String) : Name :=
   let parts := relPath.splitOn "/"
   parts.foldl (fun acc part => .str acc part) .anonymous
-
-private def trimStr (s : String) : String :=
-  let cs := s.toList.dropWhile Char.isWhitespace
-  let cs := cs.reverse.dropWhile Char.isWhitespace |>.reverse
-  cs.foldl String.push ""
 
 /-- Deduplicate a list of file paths preserving order. -/
 private def dedupPaths (paths : List System.FilePath) : List System.FilePath :=

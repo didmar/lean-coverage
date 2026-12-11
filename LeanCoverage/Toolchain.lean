@@ -1,11 +1,7 @@
 import Lean
+import LeanCoverage.Util
 
 namespace LeanCoverage.Toolchain
-
-private def trimStr (s : String) : String :=
-  let cs := s.toList.dropWhile Char.isWhitespace
-  let cs := cs.reverse.dropWhile Char.isWhitespace |>.reverse
-  cs.foldl String.push ""
 
 /-- Extract the bare version string (e.g. `"4.36.0"`) from a `lean-toolchain`
     specification (e.g. `"leanprover/lean4:v4.36.0"`). -/
@@ -19,9 +15,21 @@ def extractVersion (tc : String) : String :=
   | 'v' :: rest => rest.foldl String.push ""
   | _ => afterColon
 
-private def sanitizeToolchain (tc : String) : String :=
-  (tc.toList.map fun c =>
-    if c.isAlphanum || c == '-' || c == '_' || c == '.' then c else '_').foldl String.push ""
+/-- Replace every character outside `[A-Za-z0-9._-]` with `_`. -/
+def sanitizeToolchainChar (c : Char) : Char :=
+  if c.isAlphanum || c == '-' || c == '_' || c == '.' then c else '_'
+
+/-- Character-level core of `sanitizeToolchain`. A result made only of dots
+    (including the empty one) gets a `_` prefix, so it can never be a path
+    component like `.` or `..`. -/
+def sanitizeToolchainChars (cs : List Char) : List Char :=
+  let out := cs.map sanitizeToolchainChar
+  if out.all (· == '.') then '_' :: out else out
+
+/-- Turn a `lean-toolchain` specification (read from the analyzed project, so
+    untrusted) into a single safe directory name for the runner cache. -/
+def sanitizeToolchain (tc : String) : String :=
+  String.mk (sanitizeToolchainChars tc.toList)
 
 private def isSourceRoot (dir : System.FilePath) : IO Bool := do
   return (← (dir / "LeanCoverage.lean").pathExists) &&

@@ -6,7 +6,7 @@ import LeanCoverage.Cli
 
 namespace LeanCoverageTest.Proofs
 
-open LeanCoverage LeanCoverage.Analysis LeanCoverage.Filter LeanCoverage.Report
+open LeanCoverage LeanCoverage.Analysis LeanCoverage.Filter LeanCoverage.Report LeanCoverage.Toolchain
 open Lean
 
 /-! ## Analysis.isStandardAxiom -/
@@ -288,6 +288,59 @@ theorem isTypeLevelType_prop_false :
 theorem isTypeLevelType_nat_false :
     isTypeLevelType (.const `Nat []) = false := by decide
 
+/-! ## Toolchain.sanitizeToolchain
+
+The runner-cache directory is named after the analyzed project's
+`lean-toolchain`, which is untrusted input: the sanitized name must be a
+single, non-special path component. -/
+
+theorem sanitizeToolchainChar_ne_slash (c : Char) : sanitizeToolchainChar c ≠ '/' := by
+  unfold sanitizeToolchainChar
+  split
+  · next h =>
+    intro hc; subst hc
+    revert h; decide
+  · decide
+
+theorem sanitizeToolchainChars_no_slash (cs : List Char) :
+    '/' ∉ sanitizeToolchainChars cs := by
+  dsimp only [sanitizeToolchainChars]
+  have hmap : '/' ∉ cs.map sanitizeToolchainChar := by
+    simp only [List.mem_map, not_exists, not_and]
+    intro x _ hx
+    exact sanitizeToolchainChar_ne_slash x hx
+  split
+  · simp only [List.mem_cons]
+    rintro (h | h)
+    · exact absurd h (by decide)
+    · exact hmap h
+  · exact hmap
+
+/-- Never empty, `.`, `..`, or any other all-dots name. -/
+theorem sanitizeToolchainChars_not_all_dots (cs : List Char) :
+    (sanitizeToolchainChars cs).all (· == '.') = false := by
+  dsimp only [sanitizeToolchainChars]
+  split
+  · simp
+  · next h => simpa using h
+
+theorem sanitizeToolchain_safe (tc : String) :
+    '/' ∉ (sanitizeToolchain tc).toList ∧
+    (sanitizeToolchain tc).toList.all (· == '.') = false := by
+  rw [sanitizeToolchain, String.toList, String.mk_eq_asString, List.data_asString]
+  exact ⟨sanitizeToolchainChars_no_slash _, sanitizeToolchainChars_not_all_dots _⟩
+
+theorem sanitizeToolchain_standard :
+    sanitizeToolchain "leanprover/lean4:v4.36.0" = "leanprover_lean4_v4.36.0" := by native_decide
+theorem sanitizeToolchain_dotdot : sanitizeToolchain ".." = "_.." := by native_decide
+
+/-! ## trimStr -/
+
+theorem trimStr_both_sides : trimStr "  leanprover/lean4:v4.36.0\n" = "leanprover/lean4:v4.36.0" := by
+  native_decide
+theorem trimStr_inner_space_kept : trimStr " a b " = "a b" := by native_decide
+theorem trimStr_blank : trimStr " \t\n" = "" := by native_decide
+
 /-! ## Toolchain.extractVersion -/
 
 theorem extractVersion_standard :
@@ -333,6 +386,40 @@ theorem formatPercent_half : formatPercent 0.5 = "50.0%" := by native_decide
 theorem formatRatio_zero_total (covered : Nat) (lbl : String) :
     formatRatio covered 0 lbl = lbl := by
   rfl
+
+/-! ## Report.formatDefCell -/
+
+theorem formatDefCell_noIO (pc pt ac at_ : Nat) (z : String) :
+    formatDefCell pc pt ac at_ false z = formatRatio pc pt z := by
+  simp [formatDefCell]
+
+theorem formatDefCell_io_empty (pc ac : Nat) (z : String) :
+    formatDefCell pc 0 ac 0 true z = z := by
+  simp [formatDefCell]
+
+theorem formatDefCell_io_concrete :
+    formatDefCell 1 2 1 4 true "-" = "50.0% (25.0%)" := by native_decide
+
+/-! ## Cli.parseFloat? -/
+
+theorem parseFloat_leading_zero_frac : (parseFloat? "0.05" == some 0.05) = true := by native_decide
+theorem parseFloat_frac : (parseFloat? "0.85" == some 0.85) = true := by native_decide
+theorem parseFloat_whole : (parseFloat? "1" == some 1.0) = true := by native_decide
+theorem parseFloat_trailing_dot : (parseFloat? "1.").isNone = true := by native_decide
+theorem parseFloat_leading_dot : (parseFloat? ".5").isNone = true := by native_decide
+theorem parseFloat_empty : (parseFloat? "").isNone = true := by native_decide
+theorem parseFloat_two_dots : (parseFloat? "1.2.3").isNone = true := by native_decide
+theorem parseFloat_negative : (parseFloat? "-0.1").isNone = true := by native_decide
+theorem parseFloat_percent : (parseFloat? "80%").isNone = true := by native_decide
+theorem parseFloat_exponent : (parseFloat? "1e-1").isNone = true := by native_decide
+
+/-! ## Cli.splitEqArg -/
+
+theorem splitEqArg_simple : splitEqArg "--format=json" = some ("--format", "json") := by native_decide
+theorem splitEqArg_value_keeps_eq :
+    splitEqArg "--project=/a=b" = some ("--project", "/a=b") := by native_decide
+theorem splitEqArg_no_eq : splitEqArg "--strict" = none := by native_decide
+theorem splitEqArg_empty_value : splitEqArg "--project=" = some ("--project", "") := by native_decide
 
 /-! ## Cli.parseArgs -/
 

@@ -1,3 +1,4 @@
+import LeanCoverage.Util
 import LeanCoverage.Types
 import LeanCoverage.Filter
 import LeanCoverage.Analysis

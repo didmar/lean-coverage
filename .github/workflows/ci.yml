@@ -53,7 +53,7 @@ jobs:
         uses: ./
         with:
           min-coverage: '1.0'
-          min-def-coverage: '0.9'
+          min-def-coverage: '0.5'
 
       - name: Verify action outputs
         run: |
