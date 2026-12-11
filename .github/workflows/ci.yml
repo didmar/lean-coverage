@@ -54,6 +54,7 @@ jobs:
         with:
           min-coverage: '1.0'
           min-def-coverage: '0.5'
+          test-module: 'LeanCoverageTest.*'
 
       - name: Verify action outputs
         run: |

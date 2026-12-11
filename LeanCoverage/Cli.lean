@@ -28,7 +28,10 @@ FLAGS:
                                      report and def coverage (private theorems still count)
   --strict                           Classify native_decide as trusted and user axioms as axiomatic
   --module <patterns>                Only analyze modules matching glob patterns (comma-separated)
-  --exclude-module <patterns>        Exclude modules matching glob patterns (comma-separated)
+  --exclude-module <patterns>        Exclude modules matching glob patterns (comma-separated);
+                                     their proven theorems still count as evidence
+  --test-module <patterns>           Test/spec modules (comma-separated globs): their theorems
+                                     count, their definitions are not in def coverage
   --project <path>                   Path to target project directory (default: current directory)"
 
 inductive CliAction where
@@ -113,6 +116,9 @@ private def applyFlagValue (cfg : Config) (flag val : String) : Except String Co
   | "--exclude-module" =>
     let pats := (val.splitOn ",").map trimStr |>.filter (!·.isEmpty) |>.toArray
     .ok { cfg with excludePatterns := cfg.excludePatterns ++ pats }
+  | "--test-module" =>
+    let pats := (val.splitOn ",").map trimStr |>.filter (!·.isEmpty) |>.toArray
+    .ok { cfg with testPatterns := cfg.testPatterns ++ pats }
   | "--project" =>
     if val.isEmpty then .error "Invalid --project value: path cannot be empty"
     else .ok { cfg with projectDir := val }
@@ -134,7 +140,8 @@ where
         | .ok cfg' => go rest cfg'
         | .error e => .error e
       else if arg == "--format" || arg == "--min-coverage" || arg == "--min-def-coverage" ||
-              arg == "--include" || arg == "--no-exclude" || arg == "--module" || arg == "--exclude-module" || arg == "--project" then
+              arg == "--include" || arg == "--no-exclude" || arg == "--module" || arg == "--exclude-module" || arg == "--test-module" ||
+              arg == "--project" then
         match rest with
         | val :: rest' =>
           match applyFlagValue cfg arg val with
@@ -159,6 +166,8 @@ unsafe def runCli (args : List String) : IO UInt32 := do
     if let some code ← Toolchain.dispatchIfNeeded config.projectDir args then
       return code
     let result ← Analysis.analyzeProject config
+    for pat in result.unmatchedTestPatterns do
+      IO.eprintln s!"Warning: --test-module pattern '{pat}' matched no project module"
     let summary := Report.computeSummary result
     Report.printReport config result summary
     let mut failed := false

@@ -74,7 +74,8 @@ private def printTerminal (result : AnalysisResult) (summary : Summary) : IO Uni
     let sryN := mod.declarations.filter (·.status == .hasSorry) |>.size
     let trustedN := mod.declarations.filter (·.status == .trusted) |>.size
     let axiomN := mod.declarations.filter (·.status == .axiomatic) |>.size
-    let row := padRight mod.moduleName.toString 40 ++
+    let modLabel := if mod.isTest then s!"{mod.moduleName} (test)" else mod.moduleName.toString
+    let row := padRight modLabel 40 ++
                padLeft (toString total) 8 ++
                padLeft (toString proven) 8 ++
                padLeft (toString sryN) 8 ++
@@ -91,6 +92,9 @@ private def printTerminal (result : AnalysisResult) (summary : Summary) : IO Uni
                   padLeft (formatRatio summary.proven summary.totalDeclarations "N/A") 10 ++
                   padLeft (formatDefCell result.defCovCovered result.defCovTotal result.allDefCovCovered result.allDefCovTotal hasIO "N/A") defColWidth
   IO.println totalRow
+  if !result.testModules.isEmpty then
+    let names := ", ".intercalate (result.testModules.map toString).toList
+    IO.println s!"\nTest modules (theorems count as evidence, their definitions are not in definition coverage): {names}"
   -- List sorry declarations (distinguishing direct sorrys from transitive dependents)
   let directSorryDecls := result.modules.foldl (init := #[]) fun acc mod =>
     mod.declarations.foldl (init := acc) fun acc decl =>
@@ -163,6 +167,7 @@ private def buildJson (result : AnalysisResult) (summary : Summary) : Lean.Json 
   ]
   let modToJson (m : ModuleResult) : Lean.Json := Lean.Json.mkObj [
     ("moduleName", strJson m.moduleName.toString),
+    ("test", Lean.Json.bool m.isTest),
     ("declarations", Lean.Json.arr (m.declarations.map declToJson))
   ]
   let sorryNames := result.modules.foldl (init := #[]) fun acc mod =>
@@ -205,6 +210,7 @@ private def buildJson (result : AnalysisResult) (summary : Summary) : Lean.Json 
       ("allDefCoverage", strJson (formatRatio result.allDefCovCovered result.allDefCovTotal "N/A"))
     ]),
     ("modules", Lean.Json.arr (result.modules.map modToJson)),
+    ("testModules", Lean.Json.arr (result.testModules.map (strJson ·.toString))),
     ("sorryDeclarations", Lean.Json.arr sorryNames),
     ("directSorryDeclarations", Lean.Json.arr directSorryNames),
     ("transitiveSorryDeclarations", Lean.Json.arr transitiveSorryNames),

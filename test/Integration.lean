@@ -189,8 +189,8 @@ private unsafe def testMinCoverageValidation : IO Bool := do
   return ok
 
 /-- Tests for Issue #4: projects with multiple executables (both defining `main`)
-    must not crash `analyzeProject`, and `--exclude-module` must skip excluded modules
-    before importing. -/
+    must not crash `analyzeProject`, and `--exclude-module` must omit excluded
+    modules from the report (they are still loaded, in a separate batch). -/
 private unsafe def testMultiExeProject : IO Bool := do
   IO.println "Running: testMultiExeProject (Issue #4)"
   let projDir ← buildFixture "multi_exe" [
@@ -1099,6 +1099,83 @@ private unsafe def testSyntaxAndDeprecatedExcluded : IO Bool := do
     (bad.exitCode == 2) s!"got exit code {bad.exitCode}") && ok
   return ok
 
+/-- `--test-module`: theorems in test modules are reported and count as
+    evidence, their defs are not in def coverage; `--exclude-module` modules
+    are not reported but their proven theorems still count as evidence. -/
+private unsafe def testTestModulesAndExcludedEvidence : IO Bool := do
+  IO.println "Running: testTestModulesAndExcludedEvidence"
+  let projDir ← buildFixture "test_modules" [
+    (`MyLib, "def inc (n : Nat) : Nat := n + 1\ndef unused (n : Nat) : Nat := n\n"),
+    (`MyLibTest, "import MyLib\n" ++
+      "def two : Nat := inc 1\n" ++
+      "def helper (n : Nat) : Nat := inc (inc n)\n" ++
+      "theorem inc_zero : inc 0 = 1 := rfl\n" ++
+      "theorem helper_zero : helper 0 = 2 := rfl\n")
+  ]
+  let mut ok := true
+  let hasSubstr (s sub : String) : Bool := (s.splitOn sub).length > 1
+  let summaryCov (json : Lean.Json) : Option Nat × Option Nat :=
+    let summary := json.getObjValD "summary"
+    ((summary.getObjValAs? Nat "defCovCovered").toOption, (summary.getObjValAs? Nat "defCovTotal").toOption)
+  let testFlag (json : Lean.Json) (modName : String) : Option Bool :=
+    match json.getObjValD "modules" with
+    | .arr mods => mods.findSome? fun (m : Lean.Json) =>
+      if (m.getObjValAs? String "moduleName").toOption == some modName then
+        (m.getObjValAs? Bool "test").toOption
+      else none
+    | _ => none
+
+  -- Default: test helpers count (helper covered via helper_zero; two uncovered)
+  match ← runCliJson #["--project", projDir.toString] with
+  | .error e => ok := (← assertTrue "CLI succeeds on test_modules fixture" false e) && ok
+  | .ok json =>
+    let (cov, tot) := summaryCov json
+    ok := (← assertTrue "default: test helpers are counted (2/4)"
+      (cov == some 2 && tot == some 4) s!"got {repr cov}/{repr tot}") && ok
+
+  -- --test-module: helpers leave the denominator, theorems still count and are reported
+  match ← runCliJson #["--project", projDir.toString, "--test-module", "MyLibTest"] with
+  | .error e => ok := (← assertTrue "CLI --test-module succeeds" false e) && ok
+  | .ok json =>
+    let (cov, tot) := summaryCov json
+    let uncovered := jsonUncoveredNames json
+    ok := (← assertTrue "--test-module: only MyLib defs counted, inc covered (1/2)"
+      (cov == some 1 && tot == some 2) s!"got {repr cov}/{repr tot}") && ok
+    ok := (← assertTrue "--test-module: helper `two` not listed as uncovered"
+      (!uncovered.contains "two") s!"got uncovered={repr uncovered}") && ok
+    let thms := jsonDeclNames json (some "theorem")
+    ok := (← assertTrue "--test-module: test theorems still reported"
+      (thms.contains "inc_zero" && thms.contains "helper_zero") s!"got {repr thms}") && ok
+    ok := (← assertTrue "--test-module: module flagged test=true in JSON"
+      (testFlag json "MyLibTest" == some true && testFlag json "MyLib" == some false)) && ok
+    let testMods := match json.getObjValD "testModules" with
+      | .arr a => a.filterMap (·.getStr?.toOption)
+      | _ => #[]
+    ok := (← assertTrue "--test-module: testModules lists MyLibTest"
+      (testMods == #["MyLibTest"]) s!"got {repr testMods}") && ok
+
+  let termOut ← runCliSubproc #["--project", projDir.toString, "--test-module", "MyLibTest"]
+  ok := (← assertTrue "terminal output marks the test module and lists the classification"
+    (hasSubstr termOut.stdout "MyLibTest (test)" && hasSubstr termOut.stdout "Test modules")
+    s!"stdout:\n{termOut.stdout}") && ok
+
+  let typo ← runCliSubproc #["--project", projDir.toString, "--test-module", "NoSuchMod", "--format", "oneline"]
+  ok := (← assertTrue "unmatched --test-module pattern warns on stderr"
+    (typo.exitCode == 0 && hasSubstr typo.stderr "matched no project module")
+    s!"exit={typo.exitCode} stderr:\n{typo.stderr}") && ok
+
+  -- --exclude-module: module hidden, but its proven theorems still cover MyLib defs
+  match ← runCliJson #["--project", projDir.toString, "--exclude-module", "MyLibTest"] with
+  | .error e => ok := (← assertTrue "CLI --exclude-module succeeds" false e) && ok
+  | .ok json =>
+    let (cov, tot) := summaryCov json
+    let mods := jsonModuleNames json
+    ok := (← assertTrue "--exclude-module: excluded module not reported"
+      (mods == #["MyLib"]) s!"got modules={repr mods}") && ok
+    ok := (← assertTrue "--exclude-module: excluded theorems still cover inc (1/2)"
+      (cov == some 1 && tot == some 2) s!"got {repr cov}/{repr tot}") && ok
+  return ok
+
 unsafe def main : IO UInt32 := do
   let mut ok := true
   ok := (← testEnvExtensionsLoaded) && ok
@@ -1125,6 +1202,7 @@ unsafe def main : IO UInt32 := do
   ok := (← testPrivateDeclarations) && ok
   ok := (← testLiteralConstantsExcluded) && ok
   ok := (← testSyntaxAndDeprecatedExcluded) && ok
+  ok := (← testTestModulesAndExcludedEvidence) && ok
   if ok then
     IO.println "\nAll integration tests passed."
     return 0

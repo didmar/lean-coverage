@@ -88,4 +88,8 @@ def shouldIncludeModule (config : LeanCoverage.Config) (moduleName : Name) : Boo
                   else matchesAnyPattern config.excludePatterns moduleName
   included && !excluded
 
+/-- Check if a module is a test module (matches a `--test-module` pattern). -/
+def isTestModule (config : LeanCoverage.Config) (moduleName : Name) : Bool :=
+  !config.testPatterns.isEmpty && matchesAnyPattern config.testPatterns moduleName
+
 end LeanCoverage.Filter

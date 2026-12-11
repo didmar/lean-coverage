@@ -44,7 +44,11 @@ inputs:
     required: false
     default: ''
   exclude-module:
-    description: 'Exclude modules matching glob patterns (comma-separated)'
+    description: 'Exclude modules matching glob patterns (comma-separated); their proven theorems still count as evidence'
+    required: false
+    default: ''
+  test-module:
+    description: 'Test/spec modules (comma-separated globs): their theorems count, their definitions are not in def coverage'
     required: false
     default: ''
   summary:
@@ -129,6 +133,7 @@ runs:
         INPUT_NO_EXCLUDE: ${{ inputs.no-exclude }}
         INPUT_MODULE: ${{ inputs.module }}
         INPUT_EXCLUDE_MODULE: ${{ inputs.exclude-module }}
+        INPUT_TEST_MODULE: ${{ inputs.test-module }}
         INPUT_SUMMARY: ${{ inputs.summary }}
       run: |
         set -euo pipefail
@@ -151,6 +156,9 @@ runs:
         fi
         if [ -n "$INPUT_EXCLUDE_MODULE" ]; then
           BASE_ARGS+=(--exclude-module "$INPUT_EXCLUDE_MODULE")
+        fi
+        if [ -n "$INPUT_TEST_MODULE" ]; then
+          BASE_ARGS+=(--test-module "$INPUT_TEST_MODULE")
         fi
 
         CHECK_ARGS=("${BASE_ARGS[@]}" --format "$INPUT_FORMAT")

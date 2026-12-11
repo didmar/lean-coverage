@@ -21,7 +21,7 @@ jobs:
 
       - name: Run lean-coverage
         run: |
-          OUTPUT=$(lake exe lean-coverage --format json)
+          OUTPUT=$(lake exe lean-coverage --format json --test-module 'LeanCoverageTest.*')
           PROOF=$(echo "$OUTPUT" | jq -r '.summary.coverage')
           DEF=$(echo "$OUTPUT" | jq -r '.summary.defCoverage')
           echo "PROOF_COV=$PROOF" >> "$GITHUB_ENV"

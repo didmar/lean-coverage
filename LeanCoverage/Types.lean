@@ -83,6 +83,9 @@ structure ModuleResult where
   defCovered    : Nat := 0
   allDefTotal   : Nat := 0
   allDefCovered : Nat := 0
+  /-- Matched `--test-module`: theorems are reported and count as evidence,
+      definitions are not part of definition coverage. -/
+  isTest        : Bool := false
   deriving Repr
 
 structure DefCoverageInfo where
@@ -100,6 +103,10 @@ structure AnalysisResult where
   allDefCovCovered : Nat := 0
   uncoveredDefs    : Array DefCoverageInfo := #[]
   uncoveredIODefs  : Array DefCoverageInfo := #[]
+  /-- Reported modules classified as test modules (`--test-module`). -/
+  testModules      : Array Lean.Name := #[]
+  /-- `--test-module` patterns that matched no project module (likely typos). -/
+  unmatchedTestPatterns : Array String := #[]
   deriving Repr
 
 namespace AnalysisResult
@@ -149,6 +156,9 @@ structure Config where
   strict           : Bool := false
   modulePatterns   : Array String := #[]
   excludePatterns  : Array String := #[]
+  /-- Modules holding tests/specifications: their theorems count, their
+      definitions are not code under verification. -/
+  testPatterns     : Array String := #[]
   projectDir       : System.FilePath := "."
   deriving Repr
 

@@ -206,6 +206,17 @@ theorem matchesGlob_prefix_concrete :
 theorem matchesGlob_suffix_concrete :
     matchesGlob "*.Baz" "Foo.Bar.Baz" = true := by native_decide
 
+/-! ## Filter.isTestModule -/
+
+theorem isTestModule_default (name : Name) : isTestModule {} name = false := by
+  simp [isTestModule]
+theorem isTestModule_match :
+    isTestModule { testPatterns := #["MyLibTest.*"] } `MyLibTest.Proofs = true := by native_decide
+theorem isTestModule_root_match :
+    isTestModule { testPatterns := #["MyLibTest.*"] } `MyLibTest = true := by native_decide
+theorem isTestModule_noMatch :
+    isTestModule { testPatterns := #["MyLibTest.*"] } `MyLib.Core = false := by native_decide
+
 /-! ## Filter.shouldIncludeModule -/
 
 theorem shouldIncludeModule_default (name : Name) :
@@ -495,6 +506,11 @@ theorem parseArgs_noExclude_literals :
 theorem parseArgs_noExclude_eq_form :
     (match parseArgs ["--no-exclude=deprecated"] with
      | .ok (.run c) => c.excludeSyntaxDefs && !c.excludeDeprecated
+     | _ => false) = true := by native_decide
+
+theorem parseArgs_testModule :
+    (match parseArgs ["--test-module", "A.*, B", "--test-module=C"] with
+     | .ok (.run c) => c.testPatterns == #["A.*", "B", "C"]
      | _ => false) = true := by native_decide
 
 theorem parseArgs_noExclude_invalid :
