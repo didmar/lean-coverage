@@ -193,6 +193,15 @@ theorem spine_isScalarLiteral (c : Name) (us : List Level) (l : List Expr)
       simp [Expr.getAppFn, spine_getAppFn, h1, h2, h3]
   simp [isScalarLiteral, hu, spine_consumeMData, spine_getAppFn, h4]
 
+/-- `List.drop` over an append. Core names this `drop_append_eq_append_drop`
+    in Lean 4.20 and `drop_append` in later versions (where `drop_append` used
+    to mean something else), so it is proved here to build on both. -/
+private theorem drop_append' {α : Type} (l₁ l₂ : List α) (i : Nat) :
+    (l₁ ++ l₂).drop i = l₁.drop i ++ l₂.drop (i - l₁.length) := by
+  induction l₁ generalizing i with
+  | nil => simp
+  | cons x l ih => cases i <;> simp [ih, Nat.add_sub_add_right]
+
 /-- `ctorFieldsLiteral` checks exactly the arguments after the parameters. -/
 theorem spine_ctorFieldsLiteral (s : Name → Option (Nat × Nat)) (c : Name) (us : List Level)
     (np : Nat) (l : List Expr) :
@@ -203,7 +212,7 @@ theorem spine_ctorFieldsLiteral (s : Name → Option (Nat × Nat)) (c : Name) (u
   | snoc l a ih =>
     rw [spine_concat]
     simp only [ctorFieldsLiteral, spine_appArity, Bool.and_eq_true, Bool.or_eq_true,
-      decide_eq_true_eq, ih, List.drop_append, List.mem_append]
+      decide_eq_true_eq, ih, drop_append', List.mem_append]
     by_cases h : l.length < np
     · have h1 : l.drop np = [] := List.drop_eq_nil_of_le (by omega)
       simp [h, h1, List.drop_eq_nil_of_le (show [a].length ≤ np - l.length by simp; omega)]
