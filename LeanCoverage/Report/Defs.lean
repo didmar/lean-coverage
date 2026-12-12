@@ -55,6 +55,19 @@ def formatDefCell (pureCov pureTot allCov allTot : Nat) (hasIO : Bool)
   else
     s!"{formatRatio pureCov pureTot zeroLabel} ({formatRatio allCov allTot zeroLabel})"
 
+/-- Label of a module in the terminal table: test modules get a `(test)` suffix. -/
+def moduleLabel (mod : ModuleResult) : String :=
+  if mod.isTest then s!"{mod.moduleName} (test)" else mod.moduleName.toString
+
+/-- A module with no theorems and no definitions, such as a file that only
+    re-exports other modules. The terminal table leaves it out. -/
+def isEmptyModule (mod : ModuleResult) : Bool :=
+  mod.declarations.isEmpty && mod.allDefTotal == 0
+
+/-- Width of the module column: at least 40, and one more than the longest label. -/
+def moduleColWidth (mods : Array ModuleResult) : Nat :=
+  mods.foldl (fun w mod => max w ((moduleLabel mod).length + 1)) 40
+
 /-- Print terminal table output. -/
 private def printTerminal (result : AnalysisResult) (summary : Summary) : IO Unit := do
   IO.println s!"lean-coverage report: {result.projectName}\n"
@@ -62,20 +75,21 @@ private def printTerminal (result : AnalysisResult) (summary : Summary) : IO Uni
   let hasIO := result.allDefCovTotal > result.defCovTotal
   let defColWidth := if hasIO then 18 else 10
   let defColHeader := if hasIO then "Def Cov (All)" else "Def Cov"
-  let hdr := padRight "Module" 40 ++ padLeft "Total" 8 ++ padLeft "Proven" 8 ++
+  let shownModules := result.modules.filter (!isEmptyModule ·)
+  let modColWidth := moduleColWidth shownModules
+  let hdr := padRight "Module" modColWidth ++ padLeft "Total" 8 ++ padLeft "Proven" 8 ++
              padLeft "Sorry" 8 ++
              (if showStrictCols then padLeft "Trusted" 9 ++ padLeft "Axiom" 8 else "") ++
              padLeft "Proof Cov" 10 ++ padLeft defColHeader defColWidth
   IO.println hdr
   IO.println (repeatChar '─' hdr.length)
-  for mod in result.modules do
+  for mod in shownModules do
     let total := mod.declarations.size
     let proven := mod.declarations.filter (·.status == .proven) |>.size
     let sryN := mod.declarations.filter (·.status == .hasSorry) |>.size
     let trustedN := mod.declarations.filter (·.status == .trusted) |>.size
     let axiomN := mod.declarations.filter (·.status == .axiomatic) |>.size
-    let modLabel := if mod.isTest then s!"{mod.moduleName} (test)" else mod.moduleName.toString
-    let row := padRight modLabel 40 ++
+    let row := padRight (moduleLabel mod) modColWidth ++
                padLeft (toString total) 8 ++
                padLeft (toString proven) 8 ++
                padLeft (toString sryN) 8 ++
@@ -84,7 +98,7 @@ private def printTerminal (result : AnalysisResult) (summary : Summary) : IO Uni
                padLeft (formatDefCell mod.defCovered mod.defTotal mod.allDefCovered mod.allDefTotal hasIO "-") defColWidth
     IO.println row
   IO.println (repeatChar '─' hdr.length)
-  let totalRow := padRight "TOTAL" 40 ++
+  let totalRow := padRight "TOTAL" modColWidth ++
                   padLeft (toString summary.totalDeclarations) 8 ++
                   padLeft (toString summary.proven) 8 ++
                   padLeft (toString summary.sorryCount) 8 ++
