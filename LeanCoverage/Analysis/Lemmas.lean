@@ -1,12 +1,16 @@
-import LeanCoverage.Analysis
-import LeanCoverageTest.LiteralSpecLemmas
+import LeanCoverage.Analysis.Basic
 
 /-!
-# Spec: literal-valued constants built from constructors
+# Analysis: lemmas
+
+Examples for the classification functions, and the specification of
+`isLiteralValue`.
+
+## isLiteralValue
 
 Written sorry-driven: these theorems stated what `isLiteralValue` must do
 before it handled constructor applications, as `sorry`, and were proven once
-the implementation landed. Supporting lemmas are in `LiteralSpecLemmas`.
+the implementation landed. Supporting lemmas are in `Analysis/Basic.lean`.
 
 The rule: a def whose value computes nothing is excluded. Its body is a
 literal-valued term, meaning either a scalar literal (as before) or a full
@@ -24,11 +28,121 @@ environment, so a Lean version that changes how literals elaborate breaks
 the build here.
 -/
 
-namespace LeanCoverageTest.LiteralSpec
+namespace LeanCoverage.Analysis
 
-open Lean LeanCoverage.Analysis
+open Lean
 
-/-! ## Requirements
+/-! ## isStandardAxiom -/
+
+theorem isStandardAxiom_propext : isStandardAxiom ``propext = true := by decide
+
+theorem isStandardAxiom_choice : isStandardAxiom ``Classical.choice = true := by decide
+
+theorem isStandardAxiom_quotSound : isStandardAxiom ``Quot.sound = true := by decide
+
+theorem isStandardAxiom_sorryAx_false : isStandardAxiom ``sorryAx = false := by decide
+
+/-! ## isTrustCompilerAxiom -/
+
+theorem isTrustCompilerAxiom_trustCompiler : isTrustCompilerAxiom `Lean.trustCompiler = true := by decide
+
+theorem isTrustCompilerAxiom_ofReduceBool : isTrustCompilerAxiom `Lean.ofReduceBool = true := by decide
+
+theorem isTrustCompilerAxiom_ofReduceNat : isTrustCompilerAxiom `Lean.ofReduceNat = true := by decide
+
+theorem isTrustCompilerAxiom_nativeDecide : isTrustCompilerAxiom `foo._native.native_decide.ax_1_1 = true := by decide
+
+theorem isTrustCompilerAxiom_propext_false : isTrustCompilerAxiom ``propext = false := by decide
+
+/-! ## isIOType, isTypeLevelType -/
+
+theorem isIOType_io :
+    isIOType (.app (.const `IO []) (.const `Unit [])) = true := by decide
+
+theorem isIOType_forall_io :
+    isIOType (.forallE `x (.const `Nat []) (.app (.const `IO []) (.const `Unit [])) .default) = true := by decide
+
+theorem isIOType_baseIO :
+    isIOType (.app (.const `BaseIO []) (.const `Nat [])) = true := by decide
+
+theorem isIOType_readerT_io :
+    isIOType (.app (.app (.app (.const `ReaderT []) (.const `Nat [])) (.const `IO [])) (.const `Unit [])) = true := by decide
+
+theorem isIOType_stateT_id_false :
+    isIOType (.app (.app (.app (.const `StateT []) (.const `Nat [])) (.const `Id [])) (.const `Bool [])) = false := by decide
+
+theorem isIOType_nat_false :
+    isIOType (.const `Nat []) = false := by decide
+
+theorem isTypeLevelType_type :
+    isTypeLevelType (.sort (.succ .zero)) = true := by decide
+
+theorem isTypeLevelType_arrow_type :
+    isTypeLevelType (.forallE `α (.sort (.succ .zero)) (.sort (.succ .zero)) .default) = true := by decide
+
+theorem isTypeLevelType_prop_false :
+    isTypeLevelType (.sort .zero) = false := by decide
+
+theorem isTypeLevelType_nat_false :
+    isTypeLevelType (.const `Nat []) = false := by decide
+
+/-! ## isSyntaxDefType -/
+
+theorem isSyntaxDefType_parserDescr :
+    isSyntaxDefType (.const `Lean.ParserDescr []) = true := by native_decide
+theorem isSyntaxDefType_trailing :
+    isSyntaxDefType (.const `Lean.TrailingParserDescr []) = true := by native_decide
+theorem isSyntaxDefType_category :
+    isSyntaxDefType (.const `Lean.Parser.Category []) = true := by native_decide
+theorem isSyntaxDefType_nat : isSyntaxDefType (.const `Nat []) = false := by native_decide
+theorem isSyntaxDefType_fn_returning_parser :
+    isSyntaxDefType (.forallE `n (.const `Nat []) (.const `Lean.ParserDescr []) .default) = false := by
+  native_decide
+
+/-! ## isLiteralValue: scalar examples
+
+Shapes below are exactly what Lean elaborates for each source form. -/
+
+/-- No constructors known: only the scalar rule applies. -/
+private def noCtors : Name → Option (Nat × Nat) := fun _ => none
+private def natLit (n : Nat) : Expr := .lit (.natVal n)
+private def ofNatE (ty : Name) (n : Nat) : Expr :=
+  mkApp3 (.const ``OfNat.ofNat [.zero]) (.const ty []) (natLit n) (mkApp (.const `inst []) (natLit n))
+
+-- Excluded: `"0.2.0"`, `3`, `-3`, `'a'`, `0.5`, `-0.5`. Constructor trees (`false`,
+-- structures, lists) are covered by the requirements and examples below.
+theorem isLiteralValue_string : isLiteralValue noCtors (.lit (.strVal "0.2.0")) = true := by native_decide
+theorem isLiteralValue_nat : isLiteralValue noCtors (ofNatE `Nat 3) = true := by native_decide
+theorem isLiteralValue_negInt :
+    isLiteralValue noCtors (mkApp3 (.const ``Neg.neg [.zero]) (.const `Int []) (.const `inst [])
+      (ofNatE `Int 3)) = true := by native_decide
+theorem isLiteralValue_char :
+    isLiteralValue noCtors (mkApp (.const ``Char.ofNat []) (natLit 97)) = true := by native_decide
+theorem isLiteralValue_float :
+    isLiteralValue noCtors (mkApp5 (.const ``OfScientific.ofScientific [.zero]) (.const `Float [])
+      (.const `inst []) (natLit 5) (.const ``Bool.true []) (natLit 1)) = true := by native_decide
+theorem isLiteralValue_mdata_ofNat :
+    isLiteralValue noCtors (.mdata {} (ofNatE `Nat 3)) = true := by native_decide
+
+-- Kept: `"a" ++ "b"`, `#[1]`, `fun n => n`, `Cfg.mk 1`, a reference to another constant
+theorem isLiteralValue_append :
+    isLiteralValue noCtors (mkApp6 (.const ``HAppend.hAppend [.zero, .zero, .zero]) (.const `String [])
+      (.const `String []) (.const `String []) (.const `inst [])
+      (.lit (.strVal "a")) (.lit (.strVal "b"))) = false := by native_decide
+theorem isLiteralValue_array :
+    isLiteralValue noCtors (mkApp2 (.const ``List.toArray [.zero]) (.const `Nat [])
+      (mkApp3 (.const ``List.cons [.zero]) (.const `Nat []) (ofNatE `Nat 1)
+        (mkApp (.const ``List.nil [.zero]) (.const `Nat [])))) = false := by native_decide
+theorem isLiteralValue_lambda :
+    isLiteralValue noCtors (.lam `n (.const `Nat []) (.bvar 0) .default) = false := by native_decide
+theorem isLiteralValue_structure :
+    isLiteralValue noCtors (mkApp (.const `Cfg.mk []) (ofNatE `Nat 1)) = false := by native_decide
+theorem isLiteralValue_constRef : isLiteralValue noCtors (.const `otherConst []) = false := by native_decide
+theorem isLiteralValue_ofNat_nonLiteral :
+    isLiteralValue noCtors (mkApp3 (.const ``OfNat.ofNat [.zero]) (.const `Nat []) (.bvar 0)
+      (.const `inst [])) = false := by native_decide
+
+/-! ## isLiteralValue: requirements
 
 `isLiteralValue s e = true` means the def whose body is `e` is excluded from
 definition coverage (unless `--no-exclude literals`). `false` means it stays in
@@ -113,18 +227,14 @@ theorem isLiteralValue_mdata (s : Name → Option (Nat × Nat)) (d : MData) (e :
     isLiteralValue s (.mdata d e) = isLiteralValue s e := by
   simp [isLiteralValue]
 
-/-- In the tool, the constructor table reads constructors' parameter and
-    field counts from the environment, and nothing else. -/
-theorem ctorShapeOf_spec (env : Environment) (n : Name) :
-    ctorShapeOf env n = match env.find? n with
-      | some (.ctorInfo ci) => some (ci.numParams, ci.numFields)
-      | _ => none := rfl
-
-/-! ## Examples
+/-! ## isLiteralValue: examples from real declarations
 
 Real declarations, elaborated by the project's toolchain. Each check runs
 `isLiteralValue` on the stored value with the real constructor table, at
-build time: a failing check is a build error. -/
+build time: a failing check is a build error. The fixtures live in their own
+namespace so they cannot shadow the tool's own names (such as `Config`). -/
+
+namespace LiteralExamples
 
 /-- Fail the build, listing every mismatch, unless each `(decl, expected)`
     has a value that is literal-valued iff `expected`. -/
@@ -204,4 +314,6 @@ run_meta expectLiterals <|
   ([``alias, ``withBase, ``appended, ``sum, ``interpolated, ``computedList,
     ``mkPort, ``withPort, ``range].map (·, false))
 
-end LeanCoverageTest.LiteralSpec
+end LiteralExamples
+
+end LeanCoverage.Analysis

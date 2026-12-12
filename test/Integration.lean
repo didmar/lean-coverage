@@ -116,15 +116,15 @@ private unsafe def testEnvExtensionsLoaded : IO Bool := do
     acc || Lean.Meta.isMatcherCore env name
   ok := (← assertTrue "isMatcherCore detects matchers in loaded environment" hasAnyMatcher) && ok
 
-  match ← runCliJson #["--include", "instances", "--module", "LeanCoverage.Types"] with
+  match ← runCliJson #["--include", "instances", "--module", "LeanCoverage.Types.Defs"] with
   | .error e =>
-    ok := (← assertTrue "CLI --include instances succeeds on LeanCoverage.Types" false e) && ok
+    ok := (← assertTrue "CLI --include instances succeeds on LeanCoverage.Types.Defs" false e) && ok
   | .ok json =>
     let insts := jsonDeclNames json (some "instance")
     ok := (← assertTrue "CLI --include instances finds DeclKind.instToString"
       (insts.contains "LeanCoverage.DeclKind.instToString") s!"got {repr insts}") && ok
 
-  match ← runCliJson #["--include", "defs", "--module", "LeanCoverage.Types"] with
+  match ← runCliJson #["--include", "defs", "--module", "LeanCoverage.Types.Defs"] with
   | .error e =>
     ok := (← assertTrue "CLI --include defs succeeds on LeanCoverage.Types" false e) && ok
   | .ok json =>

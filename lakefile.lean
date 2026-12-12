@@ -6,11 +6,11 @@ package «lean-coverage» where
     ⟨`autoImplicit, false⟩
   ]
 
+-- The library holds the code and its lemmas; `lake build` builds both it and
+-- the executable, which imports only the code.
+@[default_target]
 lean_lib LeanCoverage where
   srcDir := "."
-
-lean_lib LeanCoverageTest where
-  globs := #[.submodules `LeanCoverageTest]
 
 @[default_target]
 lean_exe «lean-coverage» where
@@ -21,7 +21,7 @@ lean_exe «lean-coverage» where
 script test do
   let build ← IO.Process.spawn {
     cmd := "lake"
-    args := #["build", "lean-coverage", "LeanCoverageTest"]
+    args := #["build", "lean-coverage", "LeanCoverage"]
   }
   let buildCode ← build.wait
   if buildCode != 0 then
