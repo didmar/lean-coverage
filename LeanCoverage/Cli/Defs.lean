@@ -6,7 +6,7 @@ import LeanCoverage.Toolchain.Defs
 
 namespace LeanCoverage
 
-private def versionStr : String := "0.4.0"
+private def versionStr : String := "0.4.1"
 
 private def helpText : String :=
 "lean-coverage " ++ versionStr ++ "
