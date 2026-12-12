@@ -392,7 +392,14 @@ theorem sanitizeToolchainChars_not_all_dots (cs : List Char) :
 theorem sanitizeToolchain_safe (tc : String) :
     '/' ∉ (sanitizeToolchain tc).toList ∧
     (sanitizeToolchain tc).toList.all (· == '.') = false := by
-  rw [sanitizeToolchain, String.toList, String.mk_eq_asString, List.data_asString]
+  -- The `toList ∘ String.mk` round trip has no common lemma across toolchains:
+  -- `simp` proves it up to 4.25; from 4.36 `String.mk` is a deprecated def
+  -- equal to `String.ofList`, which `toList_ofList` covers.
+  have h : (sanitizeToolchain tc).toList = sanitizeToolchainChars tc.toList := by
+    first
+      | simp [sanitizeToolchain]; done
+      | exact String.toList_ofList
+  rw [h]
   exact ⟨sanitizeToolchainChars_no_slash _, sanitizeToolchainChars_not_all_dots _⟩
 
 theorem sanitizeToolchain_standard :
