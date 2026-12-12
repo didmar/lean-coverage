@@ -40,20 +40,6 @@ inductive CliAction where
   | showVersion
   deriving Repr
 
-private def pow10 : Nat → Float
-  | 0 => 1.0
-  | n + 1 => 10.0 * pow10 n
-
-/-- Parse a non-negative decimal like `0.85` or `1`; anything else is `none`. -/
-def parseFloat? (s : String) : Option Float :=
-  match s.splitOn "." with
-  | [whole] => whole.toNat?.map Float.ofNat
-  | [whole, frac] => do
-    let w ← whole.toNat?
-    let f ← frac.toNat?
-    return Float.ofNat w + Float.ofNat f / pow10 frac.length
-  | _ => none
-
 /-- Split `--flag=value` at the first `=`; `none` if there is no `=`. -/
 def splitEqArg (arg : String) : Option (String × String) :=
   match arg.splitOn "=" with
