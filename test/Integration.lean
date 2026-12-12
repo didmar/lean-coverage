@@ -1008,8 +1008,9 @@ private unsafe def testPrivateDeclarations : IO Bool := do
 
   return ok
 
-/-- Literal-valued constants are excluded from def coverage; computed
-    constants, structure defaults and point-free functions are kept. -/
+/-- Literal-valued constants (scalars and constructor trees of literals) are
+    excluded from def coverage; computed constants, references and functions
+    are kept. -/
 private unsafe def testLiteralConstantsExcluded : IO Bool := do
   IO.println "Running: testLiteralConstantsExcluded"
   let projDir ← buildFixture "literal_consts" [
@@ -1025,18 +1026,21 @@ private unsafe def testLiteralConstantsExcluded : IO Bool := do
       "def cStep : Nat → Nat := fun n => n + 1\n" ++
       "structure Cfg where\n  a : Nat := 1\n" ++
       "def cCfg : Cfg := {}\n" ++
+      "def cWithBase : Cfg := { cCfg with a := 2 }\n" ++
+      "def cMkCfg (n : Nat) : Cfg := { a := n }\n" ++
       "def cAlias : Nat := cNat\n")
   ]
+  let literals := ["cStr", "cNat", "cInt", "cChar", "cFloat", "cBool", "cTable", "cCfg"]
   let mut ok := true
   match ← runCliJson #["--project", projDir.toString] with
   | .error e =>
     ok := (← assertTrue "CLI succeeds on literal_consts fixture" false e) && ok
   | .ok json =>
     let uncovered := jsonUncoveredNames json
-    for n in ["cStr", "cNat", "cInt", "cChar", "cFloat", "cBool"] do
+    for n in literals do
       ok := (← assertTrue s!"literal constant {n} is excluded from def coverage"
         (!uncovered.contains n) s!"got uncovered={repr uncovered}") && ok
-    for n in ["cApp", "cTable", "cStep", "cCfg", "cAlias"] do
+    for n in ["cApp", "cStep", "cWithBase", "cMkCfg", "cAlias"] do
       ok := (← assertTrue s!"non-literal constant {n} is counted in def coverage"
         (uncovered.contains n) s!"got uncovered={repr uncovered}") && ok
   match ← runCliJson #["--project", projDir.toString, "--no-exclude", "literals"] with
@@ -1044,7 +1048,7 @@ private unsafe def testLiteralConstantsExcluded : IO Bool := do
     ok := (← assertTrue "CLI --no-exclude literals succeeds" false e) && ok
   | .ok json =>
     let uncovered := jsonUncoveredNames json
-    for n in ["cStr", "cNat", "cInt", "cChar", "cFloat", "cBool"] do
+    for n in literals do
       ok := (← assertTrue s!"--no-exclude literals: {n} is counted"
         (uncovered.contains n) s!"got uncovered={repr uncovered}") && ok
   return ok
@@ -1077,7 +1081,9 @@ private unsafe def testSyntaxAndDeprecatedExcluded : IO Bool := do
     let uncovered := jsonUncoveredNames json
     ok := (← assertTrue "default: only `total` is counted (syntax and deprecated excluded)"
       (uncovered == #["total"]) s!"got uncovered={repr uncovered}") && ok
-  match ← runCliJson #["--project", projDir.toString, "--no-exclude", "syntax,deprecated"] with
+  -- `literals` too: `declare_syntax_cat` generates `Category.mycat := Category.mk`,
+  -- a nullary constructor, which the literal exclusion also drops.
+  match ← runCliJson #["--project", projDir.toString, "--no-exclude", "syntax,deprecated,literals"] with
   | .error e =>
     ok := (← assertTrue "CLI --no-exclude succeeds" false e) && ok
   | .ok json =>

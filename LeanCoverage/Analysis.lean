@@ -431,37 +431,100 @@ def isTypeLevelType (e : Expr) : Bool :=
   | _           => false
 
 /-- Check if `e` is an unsigned literal as elaborated by Lean: a string or raw
-    natural literal, a numeral (`OfNat.ofNat T n inst`), a char (`Char.ofNat n`),
-    a scientific literal (`OfScientific.ofScientific T inst m b e`), or
-    `true`/`false`. -/
+    natural literal, a numeral (`OfNat.ofNat T n inst`), a char (`Char.ofNat n`)
+    or a scientific literal (`OfScientific.ofScientific T inst m b e`).
+    (`true`/`false` are nullary constructors, handled by `isLiteralValue`.) -/
 def isUnsignedLiteral (e : Expr) : Bool :=
   match e.consumeMData with
   | .lit _ => true
-  | .const ``Bool.true _ | .const ``Bool.false _ => true
   | e =>
     let isRawLit (a : Expr) : Bool := match a.consumeMData with
       | .lit _ => true
       | _ => false
-    let args := e.getAppArgs
     match e.getAppFn with
-    | .const ``OfNat.ofNat _ => args.size == 3 && isRawLit args[1]!
-    | .const ``Char.ofNat _ => args.size == 1 && isRawLit args[0]!
-    | .const ``OfScientific.ofScientific _ =>
-      args.size == 5 && isRawLit args[2]! && isRawLit args[4]!
+    | .const c _ =>
+      -- `==` rather than name patterns, so proofs can rule out a head `c`
+      let args := e.getAppArgs
+      if c == ``OfNat.ofNat then args.size == 3 && isRawLit args[1]!
+      else if c == ``Char.ofNat then args.size == 1 && isRawLit args[0]!
+      else if c == ``OfScientific.ofScientific then
+        args.size == 5 && isRawLit args[2]! && isRawLit args[4]!
+      else false
     | _ => false
 
-/-- Check if a definition body is just a literal (possibly negated), such as
-    `"0.2.0"`, `3`, `-1.5e-3`, `'a'` or `false`. Such constants compute
-    nothing, so the only theorem stating them would restate the source line;
-    they are excluded from definition coverage (unless `--no-exclude literals`). Computed constants (tables,
-    `++` of strings, structure defaults) and point-free functions are kept. -/
-def isLiteralValue (e : Expr) : Bool :=
+/-- Check if `e` is a scalar literal: an unsigned literal, possibly negated,
+    such as `"0.2.0"`, `3`, `-1.5e-3` or `'a'`. -/
+def isScalarLiteral (e : Expr) : Bool :=
   isUnsignedLiteral e ||
   match e.consumeMData.getAppFn with
-  | .const ``Neg.neg _ =>
+  | .const c _ =>
     let args := e.consumeMData.getAppArgs
-    args.size == 3 && isUnsignedLiteral args[2]!
+    c == ``Neg.neg && args.size == 3 && isUnsignedLiteral args[2]!
   | _ => false
+
+/-- Number of arguments of the application spine `e`: `n` for `f a₁ … aₙ`.
+    Same as `Expr.getAppNumArgs`, which proofs cannot unfold. -/
+def appArity : Expr → Nat
+  | .app f _ => appArity f + 1
+  | _ => 0
+
+/-- The functions Lean's elaborator inserts for literal syntax: numerals
+    (`OfNat.ofNat`), chars (`Char.ofNat`), scientific literals
+    (`OfScientific.ofScientific`), negation (`Neg.neg`) and `#[…]`
+    (`List.toArray`). This list is fixed by Lean's syntax, not by user code. -/
+def literalSyntaxHeads : List Name :=
+  [``OfNat.ofNat, ``Char.ofNat, ``OfScientific.ofScientific, ``Neg.neg, ``List.toArray]
+
+/-- `(numParams, numFields)` of `c` if it is a constructor that may build a
+    literal-valued term: any constructor in `ctorShape` other than a literal
+    syntax head. -/
+def literalCtorShape? (ctorShape : Name → Option (Nat × Nat)) (c : Name) :
+    Option (Nat × Nat) :=
+  if literalSyntaxHeads.contains c then none else ctorShape c
+
+mutual
+/-- Check if a definition body computes nothing: it is a scalar literal
+    (`"0.2.0"`, `3`, `-1.5e-3`, `'a'`), or a full constructor application
+    whose fields are all literal-valued (`false`, `Color.red`, `some 3`,
+    `⟨8080⟩`, `("a", 1)`, `["json", "text"]`, `#[1, 2]`, or a structure
+    instance such as `{ url := "…", retries := 3 }` with its defaults filled
+    in). The only theorem stating such a constant would restate the source,
+    so it is excluded from definition coverage (unless `--no-exclude literals`).
+
+    Anything that references another definition, calls a function, takes an
+    argument or carries a proof field is kept. `ctorShape` maps constructor
+    names to `(numParams, numFields)`: `ctorShapeOf env` in the tool.
+    Specified in `LeanCoverageTest/LiteralSpec.lean`. -/
+def isLiteralValue (ctorShape : Name → Option (Nat × Nat)) : Expr → Bool
+  | .mdata _ e => isLiteralValue ctorShape e
+  | .const c _ =>
+    match literalCtorShape? ctorShape c with
+    | some (np, nf) => np + nf == 0
+    | none => false
+  | e@(.app f a) =>
+    isScalarLiteral e ||
+    (f.isAppOfArity ``List.toArray 1 && isLiteralValue ctorShape a) ||
+    match f.getAppFn with
+    | .const c _ =>
+      match literalCtorShape? ctorShape c with
+      | some (np, nf) =>
+        appArity f + 1 == np + nf &&
+        (appArity f < np || isLiteralValue ctorShape a) &&
+        ctorFieldsLiteral ctorShape np f
+      | none => false
+    | _ => false
+  | e => isScalarLiteral e
+
+/-- Check that each argument of the application spine `e` at position
+    `numParams` or later (a constructor field) is literal-valued; earlier
+    arguments are type parameters. -/
+def ctorFieldsLiteral (ctorShape : Name → Option (Nat × Nat)) (numParams : Nat) :
+    Expr → Bool
+  | .app f a =>
+    (appArity f < numParams || isLiteralValue ctorShape a) &&
+    ctorFieldsLiteral ctorShape numParams f
+  | _ => true
+end
 
 /-- Check if a def's type marks it as a parser declaration, as generated by
     `syntax`, `notation`, `macro "…"`, `elab "…"` and `declare_syntax_cat`
@@ -473,6 +536,13 @@ def isSyntaxDefType (ty : Expr) : Bool :=
     n == `Lean.Parser.Parser || n == `Lean.Parser.TrailingParser ||
     n == `Lean.Parser.Category
   | _ => false
+
+/-- Constructor shapes from the environment: `name ↦ (numParams, numFields)`
+    when `name` is a constructor, for `isLiteralValue`. -/
+def ctorShapeOf (env : Environment) (name : Name) : Option (Nat × Nat) :=
+  match env.find? name with
+  | some (.ctorInfo ci) => some (ci.numParams, ci.numFields)
+  | _ => none
 
 /-- Check if `name` is a `where`-block helper sub-definition of another `def`. -/
 private def isWhereHelper (env : Environment) (name : Name) : Bool :=
@@ -525,7 +595,7 @@ private def collectProjectDefs (env : Environment) (moduleNames : Array Name)
           else if Lean.Meta.isInstanceCore env di.name then acc
           else if env.isProjectionFn di.name then acc
           else if isTypeLevelType di.type then acc
-          else if config.excludeLiterals && isLiteralValue di.value then acc
+          else if config.excludeLiterals && isLiteralValue (ctorShapeOf env) di.value then acc
           else if config.excludeSyntaxDefs && isSyntaxDefType di.type then acc
           else if config.excludeDeprecated && Linter.isDeprecated env name then acc
           else acc.insert (modName, name) (isIOTypeInEnv env di.type)
